@@ -1,0 +1,1222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Slipstream: Adaptive DPI Bypass</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2310b981'/%3E%3Cstop offset='1' stop-color='%2306b6d4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M16 26 L42 15 L35 28 L48 38 L22 49 L29 36 Z' fill='%23fff'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: light-dark(#f8fafc, #0b111b);
+      --surface: light-dark(#ffffff, #121a28);
+      --surface-alt: light-dark(#f1f5f9, #1a2436);
+      --border: light-dark(#cbd5e1, #263449);
+      --text: light-dark(#0f172a, #e2e8f0);
+      --muted: light-dark(#475569, #94a3b8);
+      --accent: light-dark(#047857, #10b981);
+      --accent-fg: light-dark(#ffffff, #042f2e);
+      --accent-soft: light-dark(#d1fae5, #064e3b);
+      --accent-soft-fg: light-dark(#065f46, #6ee7b7);
+      --warn: light-dark(#92400e, #fbbf24);
+      --warn-bg: light-dark(#fef3c7, #422006);
+      --warn-border: light-dark(#d97706, #b45309);
+      --danger: light-dark(#b91c1c, #f87171);
+      --danger-bg: light-dark(#fee2e2, #450a0a);
+      --info: light-dark(#1d4ed8, #93c5fd);
+      --info-bg: light-dark(#dbeafe, #172554);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      accent-color: var(--accent);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      font-size: 0.9375rem;
+    }
+
+    .container {
+      max-inline-size: 1120px;
+      margin-inline: auto;
+      padding: 1.25rem 1rem 3rem;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding-block-end: 1rem;
+      border-block-end: 1px solid var(--border);
+      margin-block-end: 1rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      min-inline-size: 0;
+    }
+
+    .logo {
+      inline-size: 40px;
+      block-size: 40px;
+      border-radius: var(--radius-md);
+      background: linear-gradient(135deg, #10b981, #06b6d4);
+      color: #ffffff;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.3rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .ver {
+      font-size: 0.75rem;
+      font-weight: 400;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .subtitle {
+      margin: 0.1rem 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+
+    button,
+    select,
+    input[type="text"],
+    input[type="number"] {
+      font: inherit;
+      font-size: 0.9375rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 0.45rem 0.8rem;
+      min-block-size: 38px;
+    }
+
+    input[type="checkbox"] {
+      inline-size: 18px;
+      block-size: 18px;
+      cursor: pointer;
+    }
+
+    button {
+      cursor: pointer;
+      font-weight: 600;
+      transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+    }
+
+    button:hover:not(:disabled) {
+      border-color: var(--text);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      border-color: transparent;
+    }
+
+    button.primary:hover:not(:disabled) {
+      opacity: 0.9;
+      border-color: transparent;
+    }
+
+    button.pause-btn {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-color: var(--warn-border);
+    }
+
+    button.pause-btn:hover:not(:disabled) {
+      opacity: 0.9;
+    }
+
+    button.small {
+      padding: 0.25rem 0.6rem;
+      font-size: 0.82rem;
+      min-block-size: 30px;
+    }
+
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible,
+    .table-wrapper:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      button:active:not(:disabled) {
+        transform: translateY(1px);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+        scroll-behavior: auto !important;
+      }
+    }
+
+    .banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.75rem 1rem;
+      border-radius: var(--radius-sm);
+      margin-block-end: 0.85rem;
+      font-size: 0.88rem;
+      border: 1px solid;
+    }
+
+    .banner[hidden] { display: none; }
+
+    .banner.warn {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border-color: var(--warn-border);
+    }
+
+    .banner.error {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border-color: var(--danger);
+    }
+
+    .banner.feedback {
+      background: var(--surface-alt);
+      color: var(--text);
+      border-color: var(--border);
+    }
+
+    .telemetry-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+      gap: 1px;
+      background: var(--border);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      margin-block-end: 1rem;
+      overflow: hidden;
+    }
+
+    .metric {
+      padding: 0.75rem 1rem;
+      background: var(--surface);
+      min-inline-size: 0;
+    }
+
+    .stat-label {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .stat-val {
+      font-size: 1.35rem;
+      font-weight: 600;
+      margin-block-start: 0.1rem;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.25;
+    }
+
+    .stat-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      margin-block-start: 0.1rem;
+    }
+
+    .status-active { color: var(--accent); }
+    .status-paused { color: var(--warn); }
+    .status-offline { color: var(--danger); }
+
+    .autotune-box {
+      margin-block-end: 1rem;
+      padding: 0.9rem 1rem;
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      font-size: 0.875rem;
+    }
+    .autotune-box[hidden] { display: none; }
+
+    .autotune-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-block-end: 0.5rem;
+    }
+
+    .autotune-box pre {
+      margin: 0.6rem 0 0;
+      padding: 0.65rem 0.75rem;
+      border-radius: var(--radius-sm);
+      background: var(--surface-alt);
+      white-space: pre-wrap;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.82rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .section {
+      padding-block: 1.15rem;
+      border-block-end: 1px solid var(--border);
+    }
+
+    .section:last-child {
+      border-block-end: none;
+    }
+
+    h2 {
+      margin: 0 0 0.75rem;
+      font-size: 1rem;
+      font-weight: 600;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .presets {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+      gap: 0.5rem;
+    }
+
+    .preset-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.2rem;
+      padding: 0.65rem 0.85rem;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      text-align: start;
+      min-block-size: 56px;
+    }
+
+    .preset-head {
+      inline-size: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+    }
+
+    .p-title { font-size: 0.9rem; font-weight: 600; }
+    .p-sub { font-size: 0.78rem; color: var(--muted); font-weight: 400; }
+
+    .p-active-tag {
+      display: none;
+      font-size: 0.72rem;
+      font-weight: 600;
+      color: var(--accent-soft-fg);
+      background: var(--accent-soft);
+      padding: 0.08rem 0.45rem;
+      border-radius: 999px;
+    }
+
+    .preset-btn.active {
+      border-color: var(--accent);
+      background: var(--surface-alt);
+    }
+
+    .preset-btn.active .p-active-tag {
+      display: inline-block;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+      gap: 1.5rem;
+    }
+
+    .form-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding-block: 0.5rem;
+      border-block-end: 1px solid var(--border);
+    }
+
+    .form-row:last-child { border-block-end: none; }
+
+    .inline-form {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 0.5rem;
+      margin-block-end: 0.85rem;
+    }
+
+    .field-group {
+      flex: 1 1 200px;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .field-group label {
+      font-size: 0.82rem;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .inline-error {
+      font-size: 0.82rem;
+      color: var(--danger);
+      margin-block-start: 0.35rem;
+    }
+    .inline-error[hidden] { display: none; }
+
+    .badge {
+      display: inline-block;
+      padding: 0.14rem 0.5rem;
+      border-radius: var(--radius-sm);
+      font-size: 0.76rem;
+      font-weight: 600;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .badge.passthrough { background: var(--surface-alt); color: var(--muted); border-color: var(--border); }
+    .badge.bypass { background: var(--accent-soft); color: var(--accent-soft-fg); }
+    .badge.auto_learn, .badge.escalate { background: var(--warn-bg); color: var(--warn); }
+    .badge.whitelist { background: var(--info-bg); color: var(--info); }
+    .badge.autotune, .badge.system, .badge.dns { background: var(--surface-alt); color: var(--text); border-color: var(--border); }
+
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(400px, 60vh);
+      container-type: inline-size;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    table {
+      inline-size: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.875rem;
+    }
+
+    caption {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      background: var(--surface-alt);
+    }
+
+    th, td {
+      text-align: start;
+      padding: 0.55rem 0.75rem;
+      border-block-end: 1px solid var(--border);
+      vertical-align: middle;
+    }
+
+    tbody tr:last-child th,
+    tbody tr:last-child td {
+      border-block-end: none;
+    }
+
+    tbody tr:hover { background: var(--surface-alt); }
+
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.82rem;
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+    }
+
+    .row-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+    }
+
+    @container (width < 560px) {
+      table, thead, tbody, tr, th, td { display: block; }
+      thead { display: none; }
+      tr {
+        margin: 0.5rem;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        padding: 0.4rem 0.55rem;
+      }
+      td, tbody th { border: none; padding: 0.25rem 0.3rem; }
+      td[data-label]::before,
+      th[data-label]::before {
+        content: attr(data-label) ": ";
+        font-weight: 600;
+        color: var(--muted);
+      }
+    }
+
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-block-start: 0.5rem;
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.15rem 0.25rem 0.15rem 0.6rem;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 0.82rem;
+    }
+
+    .chip button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      min-inline-size: 28px;
+      min-block-size: 28px;
+      padding: 0;
+      display: grid;
+      place-items: center;
+      border-radius: 4px;
+      font-size: 1rem;
+      line-height: 1;
+    }
+
+    .chip button:hover:not(:disabled) {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border-color: transparent;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+            <path d="M16 26 L42 15 L35 28 L48 38 L22 49 L29 36 Z" fill="currentColor"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Slipstream <span class="ver" id="app-ver">v1.0.0</span></h1>
+          <p class="subtitle" id="header-live-info">Connecting to local network service...</p>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="btn-autotune" type="button" class="primary">Run Line Test (Auto-Tune)</button>
+        <button id="btn-flush-dns" type="button">Clear DNS Cache</button>
+        <button id="btn-toggle" type="button" class="pause-btn">Pause</button>
+      </div>
+    </header>
+
+    <main>
+      <div id="error-banner" class="banner error" role="alert" hidden>
+        <span id="error-banner-text">Cannot reach the Slipstream local service.</span>
+        <button id="btn-retry-status" type="button" class="small">Retry</button>
+      </div>
+
+      <div id="conflict-banner" class="banner warn" role="alert" hidden></div>
+
+      <div id="feedback-bar" class="banner feedback" role="status" aria-live="polite" hidden>
+        <span id="feedback-text"></span>
+        <div class="row-actions">
+          <button id="btn-undo" type="button" class="small primary" hidden>Undo</button>
+          <button id="btn-dismiss-feedback" type="button" class="small">Dismiss</button>
+        </div>
+      </div>
+
+      <div id="autotune-result" class="autotune-box" role="status" aria-live="polite" hidden></div>
+
+      <section class="telemetry-strip" aria-label="Live Status and Counters">
+        <div class="metric">
+          <div class="stat-label">Engine status</div>
+          <div class="stat-val" id="st-status">Connecting...</div>
+          <div class="stat-sub" id="st-strategy">Waiting for default strategy</div>
+        </div>
+        <div class="metric">
+          <div class="stat-label">Direct passthrough</div>
+          <div class="stat-val" id="st-pass">0</div>
+          <div class="stat-sub">Untouched normal traffic</div>
+        </div>
+        <div class="metric">
+          <div class="stat-label">Bypassed connections</div>
+          <div class="stat-val" id="st-bypass">0</div>
+          <div class="stat-sub" id="st-quic">QUIC dropped: 0</div>
+        </div>
+        <div class="metric">
+          <div class="stat-label">Learned rules</div>
+          <div class="stat-val" id="st-learned">0</div>
+          <div class="stat-sub">Auto-Hostlist entries</div>
+        </div>
+        <div class="metric">
+          <div class="stat-label">Encrypted DoH DNS</div>
+          <div class="stat-val" id="st-dns">0</div>
+          <div class="stat-sub" id="st-dns-cache">Cache hits: 0</div>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="presets-heading">
+        <h2 id="presets-heading">ISP Profile</h2>
+        <div class="presets">
+          <button type="button" class="preset-btn" data-preset="auto" aria-pressed="false" onclick="selectPreset(this.dataset.preset)">
+            <span class="preset-head"><span class="p-title">Auto / Generic</span><span class="p-active-tag">Selected</span></span>
+            <span class="p-sub">SNI Split, Cloudflare DoH</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="turk_telekom" aria-pressed="false" onclick="selectPreset(this.dataset.preset)">
+            <span class="preset-head"><span class="p-title">Türk Telekom / TTNET</span><span class="p-active-tag">Selected</span></span>
+            <span class="p-sub">SNI Split, Cloudflare, TTL 5</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="superonline" aria-pressed="false" onclick="selectPreset(this.dataset.preset)">
+            <span class="preset-head"><span class="p-title">Turkcell Superonline</span><span class="p-active-tag">Selected</span></span>
+            <span class="p-sub">Fake TTL 4, AdGuard DoH</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="turk_net" aria-pressed="false" onclick="selectPreset(this.dataset.preset)">
+            <span class="preset-head"><span class="p-title">TurkNet</span><span class="p-active-tag">Selected</span></span>
+            <span class="p-sub">SNI Split, Cloudflare DoH</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="vodafone_kablonet" aria-pressed="false" onclick="selectPreset(this.dataset.preset)">
+            <span class="preset-head"><span class="p-title">Vodafone / Kablonet</span><span class="p-active-tag">Selected</span></span>
+            <span class="p-sub">SNI Disorder, Cloudflare DoH</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="events-heading">
+        <h2 id="events-heading">Live Traffic Stream (Last 60 Events)</h2>
+        <div tabindex="0" role="region" aria-labelledby="events-caption" class="table-wrapper">
+          <table>
+            <caption id="events-caption">Live packet and domain routing decisions</caption>
+            <thead>
+              <tr>
+                <th scope="col">Time</th>
+                <th scope="col">Action</th>
+                <th scope="col">Domain</th>
+                <th scope="col">Detail</th>
+                <th scope="col">Quick Action</th>
+              </tr>
+            </thead>
+            <tbody id="events-body">
+              <tr><td colspan="5" style="color:var(--muted);">Loading live traffic stream...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="learned-heading">
+        <h2 id="learned-heading">
+          <span>Learned and Custom Domain Rules</span>
+          <span class="stat-sub" id="learned-count-badge"></span>
+        </h2>
+        <div tabindex="0" role="region" aria-labelledby="learned-caption" class="table-wrapper">
+          <table>
+            <caption id="learned-caption">Auto-learned and custom strategy domain rules</caption>
+            <thead>
+              <tr>
+                <th scope="col">Domain</th>
+                <th scope="col">Strategy</th>
+                <th scope="col">Reason</th>
+                <th scope="col">Hits</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="learned-body">
+              <tr><td colspan="5" style="color:var(--muted);">Loading domain rules...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="section grid-2" aria-label="Settings and Domain Rules">
+        <div>
+          <h2>Engine and System Settings</h2>
+          <div class="form-row">
+            <label for="cfg-autostart"><strong>Start automatically on Windows logon (no UAC prompt)</strong></label>
+            <input type="checkbox" id="cfg-autostart" aria-describedby="autostart-error">
+          </div>
+          <div id="autostart-error" class="inline-error" role="alert" hidden></div>
+          <div class="form-row">
+            <label for="cfg-auto">Automatic block detection (Auto-Hostlist)</label>
+            <input type="checkbox" id="cfg-auto">
+          </div>
+          <div class="form-row">
+            <label for="cfg-quic">Selective QUIC drop (bypassed domains only)</label>
+            <input type="checkbox" id="cfg-quic">
+          </div>
+          <div class="form-row">
+            <label for="cfg-doh">Built-in DoH DNS protection (automatic failover)</label>
+            <input type="checkbox" id="cfg-doh">
+          </div>
+          <div class="form-row">
+            <label for="cfg-starter">Starter domain list (Discord, Roblox, etc.)</label>
+            <input type="checkbox" id="cfg-starter">
+          </div>
+          <div class="form-row">
+            <label for="cfg-doh-provider">DoH DNS provider</label>
+            <select id="cfg-doh-provider">
+              <option value="cloudflare">Cloudflare (1.1.1.1, lowest latency)</option>
+              <option value="adguard">AdGuard (94.140.14.14, Superonline friendly)</option>
+              <option value="quad9">Quad9 (9.9.9.9)</option>
+              <option value="google">Google (8.8.8.8)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="cfg-default-strategy">Default strategy</label>
+            <select id="cfg-default-strategy">
+              <option value="sni_split">SNI Split (safest)</option>
+              <option value="sni_disorder">SNI Disorder (out of order)</option>
+              <option value="multi_split">Multi Split (Header + SNI)</option>
+              <option value="fake_bad_seq_split">Fake BadSeq + Split</option>
+              <option value="fake_bad_sum_split">Fake BadSum + Split</option>
+              <option value="fake_ttl_split">Fake TTL + Split (Superonline)</option>
+            </select>
+          </div>
+          <div class="form-row" id="ttl-row">
+            <label for="cfg-ttl">Fake TTL value (used by Fake TTL strategy, range 3 to 6)</label>
+            <input type="number" id="cfg-ttl" min="2" max="16" style="inline-size: 84px;">
+          </div>
+        </div>
+
+        <div>
+          <h2>Manual Bypass and Whitelist</h2>
+          <form id="domain-form" class="inline-form" novalidate>
+            <div class="field-group">
+              <label for="input-domain">Domain name</label>
+              <input type="text" id="input-domain" name="domain" autocomplete="off" spellcheck="false" placeholder="example.com" aria-describedby="domain-error">
+            </div>
+            <button id="btn-add-bypass" type="submit" class="primary small">Add Bypass</button>
+            <button id="btn-add-wl" type="button" class="small">Add Whitelist</button>
+          </form>
+          <div id="domain-error" class="inline-error" role="alert" hidden></div>
+          <div class="stat-sub">Whitelist (banking, government, and domains that are never modified):</div>
+          <div id="wl-chips" class="chip-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    let currentConfig = null;
+    let lastLearnedMap = new Map();
+    let lastWlJson = "";
+    let lastLearnedJson = "";
+    let lastEventsJson = "";
+    let lastConflictMsg = "";
+    let lastOfflineMsg = "";
+    let pendingUndo = null;
+    let feedbackTimer = null;
+    let feedbackDurationMs = 4000;
+    let mutationInFlight = false;
+
+    const STRATEGY_LABELS = {
+      sni_split: "SNI Split",
+      sni_disorder: "SNI Disorder",
+      multi_split: "Multi Split",
+      fake_bad_seq_split: "Fake BadSeq",
+      fake_bad_sum_split: "Fake BadSum",
+      fake_ttl_split: "Fake TTL",
+    };
+
+    const STRATEGY_OPTIONS = Object.entries(STRATEGY_LABELS);
+
+    const PRESET_LABELS = {
+      auto: "Auto / Generic",
+      turk_telekom: "Türk Telekom",
+      superonline: "Superonline",
+      turk_net: "TurkNet",
+      vodafone_kablonet: "Vodafone / Kablonet",
+    };
+
+    const EVENT_KIND_LABELS = {
+      passthrough: "Direct",
+      bypass: "Bypass",
+      auto_learn: "Learned",
+      escalate: "Escalated",
+      whitelist: "Whitelist",
+      autotune: "Line Test",
+      system: "System",
+      dns: "DNS",
+    };
+
+    const REASON_LABELS = {
+      fast_rst_after_hello: "Fast RST block",
+      silent_blackhole_retransmit: "Silent packet drop",
+      http_dpi_redirect: "HTTP block redirect",
+      manual: "Manual",
+    };
+
+    async function api(path, body) {
+      const opts = body !== undefined
+        ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+        : { method: "GET" };
+      const res = await fetch(path, opts);
+      if (!res.ok) throw new Error("Server error (HTTP " + res.status + ")");
+      const ct = res.headers.get("content-type") || "";
+      return ct.includes("application/json") ? res.json() : null;
+    }
+
+    function esc(str) {
+      return String(str).replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    function formatReason(reason) {
+      if (REASON_LABELS[reason]) return REASON_LABELS[reason];
+      if (reason && reason.startsWith("escalated: ")) {
+        const inner = reason.slice("escalated: ".length);
+        return "Escalated: " + (REASON_LABELS[inner] || inner);
+      }
+      return reason || "";
+    }
+
+    function scheduleFeedbackHide() {
+      if (feedbackTimer) clearTimeout(feedbackTimer);
+      feedbackTimer = setTimeout(() => {
+        document.getElementById("feedback-bar").hidden = true;
+        pendingUndo = null;
+      }, feedbackDurationMs);
+    }
+
+    function showFeedback(message, undoAction = null) {
+      const bar = document.getElementById("feedback-bar");
+      const txt = document.getElementById("feedback-text");
+      const undoBtn = document.getElementById("btn-undo");
+      txt.textContent = message;
+      pendingUndo = undoAction;
+      undoBtn.hidden = !undoAction;
+      bar.hidden = false;
+      feedbackDurationMs = undoAction ? 8000 : 4000;
+      scheduleFeedbackHide();
+    }
+
+    const fbBar = document.getElementById("feedback-bar");
+    fbBar.addEventListener("mouseenter", () => { if (feedbackTimer) clearTimeout(feedbackTimer); });
+    fbBar.addEventListener("focusin", () => { if (feedbackTimer) clearTimeout(feedbackTimer); });
+    fbBar.addEventListener("mouseleave", () => { if (!fbBar.hidden) scheduleFeedbackHide(); });
+    fbBar.addEventListener("focusout", (e) => {
+      if (!fbBar.hidden && !fbBar.contains(e.relatedTarget)) scheduleFeedbackHide();
+    });
+
+    function setOfflineState(errMsg) {
+      const banner = document.getElementById("error-banner");
+      const msg = "Cannot reach Slipstream (" + errMsg + "). If it was closed, relaunch Slipstream.exe.";
+      if (msg !== lastOfflineMsg || banner.hidden) {
+        lastOfflineMsg = msg;
+        document.getElementById("error-banner-text").textContent = msg;
+        banner.hidden = false;
+      }
+      const st = document.getElementById("st-status");
+      st.textContent = "Disconnected";
+      st.className = "stat-val status-offline";
+      document.getElementById("header-live-info").textContent = "Local service is not responding";
+    }
+
+    function syncChecked(id, val, force) {
+      const el = document.getElementById(id);
+      if (force || document.activeElement !== el) el.checked = Boolean(val);
+    }
+
+    function syncValue(id, val, force) {
+      const el = document.getElementById(id);
+      if (force || document.activeElement !== el) el.value = val;
+    }
+
+    async function refresh(forceDom = false) {
+      try {
+        const data = await api("/api/status");
+        if (!document.getElementById("error-banner").hidden) {
+          document.getElementById("error-banner").hidden = true;
+          lastOfflineMsg = "";
+        }
+        currentConfig = data.config;
+        document.getElementById("app-ver").textContent = "v" + data.version;
+
+        const presetName = PRESET_LABELS[data.config.isp_preset] || data.config.isp_preset;
+        document.getElementById("header-live-info").textContent =
+          "Profile: " + presetName + ", DoH: " + data.config.doh_provider.toUpperCase() +
+          " (" + data.config.dashboard_addr + ")";
+
+        document.querySelectorAll(".preset-btn").forEach(btn => {
+          const isActive = btn.dataset.preset === data.config.isp_preset;
+          btn.classList.toggle("active", isActive);
+          btn.setAttribute("aria-pressed", String(isActive));
+        });
+
+        const banner = document.getElementById("conflict-banner");
+        if (data.conflicts && data.conflicts.length > 0) {
+          const msg = "Conflict warning: another DPI tool is running (" +
+            data.conflicts.join(", ") + "). Close it to avoid WinDivert interference.";
+          if (msg !== lastConflictMsg || banner.hidden) {
+            lastConflictMsg = msg;
+            banner.textContent = msg;
+            banner.hidden = false;
+          }
+        } else if (!banner.hidden) {
+          banner.hidden = true;
+          lastConflictMsg = "";
+        }
+
+        const m = data.metrics;
+        const st = document.getElementById("st-status");
+        st.textContent = m.enabled ? "Active" : "Paused";
+        st.className = "stat-val " + (m.enabled ? "status-active" : "status-paused");
+
+        const stratLabel = STRATEGY_LABELS[data.config.default_strategy] || data.config.default_strategy;
+        document.getElementById("st-strategy").textContent = "Default: " + stratLabel;
+        document.getElementById("st-pass").textContent = m.passthrough_count.toLocaleString("en-US");
+        document.getElementById("st-bypass").textContent = m.bypassed_count.toLocaleString("en-US");
+        document.getElementById("st-quic").textContent = "QUIC dropped: " + m.quic_dropped_count.toLocaleString("en-US");
+        document.getElementById("st-learned").textContent = m.learned_domains_total.toLocaleString("en-US");
+        document.getElementById("st-dns").textContent = m.dns_doh_count.toLocaleString("en-US");
+        document.getElementById("st-dns-cache").textContent = "Cache hits: " + m.dns_cache_hits.toLocaleString("en-US");
+
+        const btnToggle = document.getElementById("btn-toggle");
+        btnToggle.textContent = m.enabled ? "Pause" : "Resume";
+        btnToggle.className = m.enabled ? "pause-btn" : "primary";
+
+        syncChecked("cfg-autostart", data.autostart, forceDom);
+        syncChecked("cfg-auto", data.config.auto_hostlist, forceDom);
+        syncChecked("cfg-quic", data.config.selective_quic_drop, forceDom);
+        syncChecked("cfg-doh", data.config.doh_enabled, forceDom);
+        syncChecked("cfg-starter", data.config.use_starter_list, forceDom);
+        syncValue("cfg-doh-provider", data.config.doh_provider, forceDom);
+        syncValue("cfg-default-strategy", data.config.default_strategy, forceDom);
+        syncValue("cfg-ttl", data.config.fake_ttl, forceDom);
+        document.getElementById("ttl-row").style.opacity =
+          data.config.default_strategy === "fake_ttl_split" ? "1" : "0.65";
+
+        const wlEl = document.getElementById("wl-chips");
+        const wlJson = JSON.stringify(data.config.whitelist);
+        if ((forceDom || wlJson !== lastWlJson) && (forceDom || !wlEl.contains(document.activeElement))) {
+          lastWlJson = wlJson;
+          if (data.config.whitelist.length === 0) {
+            wlEl.innerHTML = `<span class="stat-sub">Whitelist is empty.</span>`;
+          } else {
+            wlEl.innerHTML = data.config.whitelist.map(d =>
+              `<span class="chip"><span class="mono">${esc(d)}</span><button type="button" data-domain="${esc(d)}" aria-label="Remove ${esc(d)} from whitelist" onclick="removeWhitelist(this.dataset.domain)">×</button></span>`
+            ).join("");
+          }
+        }
+
+        lastLearnedMap = new Map(data.learned.map(r => [r.domain, r]));
+        document.getElementById("learned-count-badge").textContent = data.learned.length + " rules";
+        const lb = document.getElementById("learned-body");
+        const learnedJson = JSON.stringify(data.learned);
+        if ((forceDom || learnedJson !== lastLearnedJson) && (forceDom || !lb.contains(document.activeElement))) {
+          lastLearnedJson = learnedJson;
+          if (data.learned.length === 0) {
+            lb.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">No learned domains yet. Blocked sites will appear here automatically.</td></tr>`;
+          } else {
+            lb.innerHTML = data.learned.map(r => {
+              const opts = STRATEGY_OPTIONS.map(([val, lbl]) =>
+                `<option value="${val}" ${r.strategy === val ? "selected" : ""}>${lbl}</option>`
+              ).join("");
+              return `<tr>
+                <th scope="row" data-label="Domain" class="mono">${esc(r.domain)}</th>
+                <td data-label="Strategy"><select data-domain="${esc(r.domain)}" aria-label="Bypass strategy for ${esc(r.domain)}" onchange="changeDomainStrategy(this.dataset.domain, this.value)">${opts}</select></td>
+                <td data-label="Reason">${esc(formatReason(r.reason))}</td>
+                <td data-label="Hits" class="mono">${r.hits}</td>
+                <td data-label="Actions"><div class="row-actions">
+                  <button type="button" class="small" data-domain="${esc(r.domain)}" aria-label="Add ${esc(r.domain)} to whitelist" onclick="whitelistDomain(this.dataset.domain)">Whitelist</button>
+                  <button type="button" class="small" data-domain="${esc(r.domain)}" aria-label="Delete rule for ${esc(r.domain)}" onclick="deleteLearned(this.dataset.domain)">Delete</button>
+                </div></td>
+              </tr>`;
+            }).join("");
+          }
+        }
+
+        const eb = document.getElementById("events-body");
+        const topEvents = data.events.slice(0, 60);
+        const eventsJson = JSON.stringify(topEvents);
+        if ((forceDom || eventsJson !== lastEventsJson) && (forceDom || !eb.contains(document.activeElement))) {
+          lastEventsJson = eventsJson;
+          if (topEvents.length === 0) {
+            eb.innerHTML = `<tr><td colspan="5" style="color:var(--muted);">No traffic events recorded yet. Open a website in your browser to see live activity.</td></tr>`;
+          } else {
+            eb.innerHTML = topEvents.map(ev => {
+              const time = new Date(ev.timestamp).toLocaleTimeString("en-GB");
+              const kindLabel = EVENT_KIND_LABELS[ev.kind] || ev.kind;
+              const canAct = ev.domain && ev.domain.includes(".");
+              const wlBtn = ev.kind !== "whitelist"
+                ? `<button type="button" class="small" data-domain="${esc(ev.domain)}" aria-label="Add ${esc(ev.domain)} to whitelist" onclick="whitelistDomain(this.dataset.domain)">Whitelist</button>`
+                : "";
+              const bpBtn = ev.kind !== "bypass"
+                ? `<button type="button" class="small" data-domain="${esc(ev.domain)}" aria-label="Add bypass for ${esc(ev.domain)}" onclick="bypassDomain(this.dataset.domain)">Bypass</button>`
+                : "";
+              const actions = canAct ? `<div class="row-actions">${wlBtn}${bpBtn}</div>` : "";
+              return `<tr>
+                <td data-label="Time" class="mono">${esc(time)}</td>
+                <td data-label="Action"><span class="badge ${esc(ev.kind)}">${esc(kindLabel)}</span></td>
+                <th scope="row" data-label="Domain" class="mono">${esc(ev.domain)}</th>
+                <td data-label="Detail">${esc(ev.detail)}</td>
+                <td data-label="Quick Action">${actions}</td>
+              </tr>`;
+            }).join("");
+          }
+        }
+      } catch (e) {
+        setOfflineState(e.message || "Connection error");
+      }
+    }
+
+    async function runMutation(fn, successMsg, undoAction = null) {
+      if (mutationInFlight) return;
+      mutationInFlight = true;
+      try {
+        await fn();
+        if (successMsg) showFeedback(successMsg, undoAction);
+        await refresh(true);
+      } catch (e) {
+        showFeedback("Request failed: " + e.message);
+      } finally {
+        mutationInFlight = false;
+      }
+    }
+
+    async function selectPreset(preset) {
+      const label = PRESET_LABELS[preset] || preset;
+      await runMutation(() => api("/api/preset", { preset }), "Applied profile: " + label);
+    }
+
+    async function saveConfigChanges() {
+      if (!currentConfig) return;
+      const updated = {
+        ...currentConfig,
+        auto_hostlist: document.getElementById("cfg-auto").checked,
+        selective_quic_drop: document.getElementById("cfg-quic").checked,
+        doh_enabled: document.getElementById("cfg-doh").checked,
+        use_starter_list: document.getElementById("cfg-starter").checked,
+        doh_provider: document.getElementById("cfg-doh-provider").value,
+        default_strategy: document.getElementById("cfg-default-strategy").value,
+        fake_ttl: Math.max(2, Math.min(16, Number(document.getElementById("cfg-ttl").value) || 5)),
+      };
+      await runMutation(() => api("/api/config", updated), "Settings saved.");
+    }
+
+    async function whitelistDomain(domain) {
+      await runMutation(
+        () => api("/api/whitelist", { domain }),
+        "Added " + domain + " to whitelist.",
+        () => api("/api/whitelist/remove", { domain })
+      );
+    }
+
+    async function removeWhitelist(domain) {
+      await runMutation(
+        () => api("/api/whitelist/remove", { domain }),
+        "Removed " + domain + " from whitelist.",
+        () => api("/api/whitelist", { domain })
+      );
+    }
+
+    async function bypassDomain(domain) {
+      await runMutation(
+        () => api("/api/bypass", { domain }),
+        "Enabled bypass for " + domain + ".",
+        () => api("/api/learned/remove", { domain })
+      );
+    }
+
+    async function changeDomainStrategy(domain, strategy) {
+      const label = STRATEGY_LABELS[strategy] || strategy;
+      await runMutation(
+        () => api("/api/bypass", { domain, strategy }),
+        "Updated strategy for " + domain + ": " + label
+      );
+    }
+
+    async function deleteLearned(domain) {
+      const prev = lastLearnedMap.get(domain);
+      await runMutation(
+        () => api("/api/learned/remove", { domain }),
+        "Deleted rule for " + domain + ".",
+        prev ? () => api("/api/bypass", { domain, strategy: prev.strategy }) : null
+      );
+    }
+
+    function readDomainInput() {
+      const inp = document.getElementById("input-domain");
+      const err = document.getElementById("domain-error");
+      const val = inp.value.trim();
+      if (!val || !val.includes(".")) {
+        err.textContent = "Enter a valid domain name (for example: discord.com).";
+        err.hidden = false;
+        inp.setAttribute("aria-invalid", "true");
+        inp.focus();
+        return null;
+      }
+      err.hidden = true;
+      inp.removeAttribute("aria-invalid");
+      inp.value = "";
+      return val;
+    }
+
+    document.getElementById("domain-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const domain = readDomainInput();
+      if (domain) await bypassDomain(domain);
+    });
+
+    document.getElementById("btn-add-wl").addEventListener("click", async () => {
+      const domain = readDomainInput();
+      if (domain) await whitelistDomain(domain);
+    });
+
+    document.getElementById("btn-toggle").addEventListener("click", async () => {
+      if (!currentConfig) return;
+      const next = !currentConfig.enabled;
+      await runMutation(
+        () => api("/api/toggle", { enabled: next }),
+        next ? "Slipstream resumed." : "Slipstream paused (all traffic passing through)."
+      );
+    });
+
+    document.getElementById("btn-flush-dns").addEventListener("click", async () => {
+      await runMutation(() => api("/api/dns/flush", {}), "Cleared DoH DNS cache.");
+    });
+
+    document.getElementById("btn-retry-status").addEventListener("click", () => refresh(true));
+
+    document.getElementById("btn-dismiss-feedback").addEventListener("click", () => {
+      document.getElementById("feedback-bar").hidden = true;
+      pendingUndo = null;
+    });
+
+    document.getElementById("btn-undo").addEventListener("click", async () => {
+      if (!pendingUndo) return;
+      const action = pendingUndo;
+      pendingUndo = null;
+      await runMutation(action, "Change undone.");
+    });
+
+    document.getElementById("btn-autotune").addEventListener("click", async () => {
+      const btn = document.getElementById("btn-autotune");
+      const box = document.getElementById("autotune-result");
+      btn.disabled = true;
+      btn.textContent = "Testing connection...";
+      box.hidden = false;
+      box.innerHTML = `<div class="autotune-head"><strong>Line Test (Auto-Tune) running</strong></div>
+        <div>Probing DoH latency and safest working strategy against <code>discord.com</code>...</div>`;
+      try {
+        const rep = await api("/api/autotune", { domain: "discord.com" });
+        const dohLines = (rep.doh_probes || []).map(d =>
+          `[${d.success ? "OK" : "FAIL"}] DoH ${d.label}${d.latency_ms != null ? " (" + d.latency_ms + " ms)" : ""}`
+        ).join("\n");
+        const stratLines = rep.probes.map(p =>
+          `[${p.success ? "OK" : "FAIL"}] ${p.label}: ${p.detail}`
+        ).join("\n");
+
+        const summary = rep.selected_strategy
+          ? `Selected strategy: <code>${esc(STRATEGY_LABELS[rep.selected_strategy] || rep.selected_strategy)}</code>` +
+            (rep.selected_ttl ? ` (TTL=${rep.selected_ttl})` : "") +
+            (rep.selected_doh ? `, DoH: <code>${esc(rep.selected_doh)}</code>` : "")
+          : "No working strategy found. Close any other DPI or VPN tool and retry.";
+
+        const normalStatus = rep.normal_site_ok
+          ? "OK (" + rep.normal_site_ms + " ms)"
+          : "FAIL (normal site did not respond)";
+
+        box.innerHTML =
+          `<div class="autotune-head">
+            <strong>Line Test (Auto-Tune) result: ${esc(rep.test_domain)}</strong>
+            <button type="button" class="small" onclick="document.getElementById('autotune-result').hidden = true">Close</button>
+          </div>
+          <div>${summary}</div>
+          <div class="stat-sub">Untouched baseline check (google.com): ${esc(normalStatus)}</div>
+          <pre>${esc(dohLines + "\n\n" + stratLines)}</pre>`;
+        await refresh(true);
+      } catch (e) {
+        box.innerHTML =
+          `<div class="autotune-head">
+            <strong>Line Test (Auto-Tune) failed</strong>
+            <button type="button" class="small" onclick="document.getElementById('autotune-result').hidden = true">Close</button>
+          </div>
+          <div class="inline-error">${esc(e.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Run Line Test (Auto-Tune)";
+      }
+    });
+
+    document.getElementById("cfg-autostart").addEventListener("change", async (e) => {
+      const cb = e.target;
+      const errBox = document.getElementById("autostart-error");
+      errBox.hidden = true;
+      cb.removeAttribute("aria-invalid");
+      cb.disabled = true;
+      try {
+        await api("/api/autostart", { enabled: cb.checked });
+        showFeedback(cb.checked
+          ? "Enabled silent autostart on Windows logon."
+          : "Disabled autostart on Windows logon.");
+      } catch (err) {
+        cb.checked = !cb.checked;
+        cb.setAttribute("aria-invalid", "true");
+        errBox.textContent = "Could not update autostart: " + err.message;
+        errBox.hidden = false;
+      } finally {
+        cb.disabled = false;
+        refresh(true);
+      }
+    });
+
+    ["cfg-auto", "cfg-quic", "cfg-doh", "cfg-starter", "cfg-doh-provider", "cfg-default-strategy", "cfg-ttl"]
+      .forEach(id => document.getElementById(id).addEventListener("change", saveConfigChanges));
+
+    refresh(true);
+    setInterval(() => refresh(false), 2000);
+  </script>
+</body>
+</html>

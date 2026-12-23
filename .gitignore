@@ -1,0 +1,12 @@
+/target
+/vendor/
+/runtime/
+/dist/
+/share/
+/.unslop-anything/
+*.log
+config.toml
+rules.json
+config.local.toml
+WinDivert.dll
+WinDivert64.sys
