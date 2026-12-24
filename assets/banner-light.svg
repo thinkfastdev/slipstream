@@ -1,58 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220" role="img" aria-label="Slipstream: Zero-touch adaptive DPI bypass for Windows">
-  <defs>
-    <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#059669"/>
-      <stop offset="100%" stop-color="#0891b2"/>
-    </linearGradient>
-  </defs>
-
-  <!-- Clean light card matching GitHub light canvas -->
-  <rect x="0.5" y="0.5" width="959" height="219" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
-
-  <!-- Subtle architectural grid on right half -->
-  <g stroke="#e5e9ef" stroke-width="1">
-    <line x1="510" y1="24" x2="510" y2="196"/>
-    <line x1="620" y1="24" x2="620" y2="196"/>
-    <line x1="730" y1="24" x2="730" y2="196"/>
-    <line x1="840" y1="24" x2="840" y2="196"/>
-    <line x1="470" y1="76" x2="920" y2="76"/>
-    <line x1="470" y1="144" x2="920" y2="144"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 76" width="560" height="76" role="img" aria-label="Slipstream: Adaptive DPI bypass for Windows">
+  <!-- Flat geometric split-stream mark: two clean segments slipping past a gap -->
+  <g transform="translate(2, 14)">
+    <polygon points="0,12 20,12 14,22 0,22" fill="#1f2328"/>
+    <polygon points="24,12 36,12 36,22 18,22" fill="#047857"/>
+    <polygon points="0,28 14,28 8,38 0,38" fill="#047857"/>
+    <polygon points="18,28 36,28 36,38 12,38" fill="#1f2328"/>
   </g>
 
-  <!-- Left: Brand mark + wordmark -->
-  <g transform="translate(48, 62)">
-    <rect width="56" height="56" rx="14" fill="url(#brandGrad)"/>
-    <path d="M14 23 L37 13 L31 24.5 L42 33 L19 43 L25 31.5 Z" fill="#ffffff"/>
-  </g>
-
-  <text x="122" y="97" fill="#1f2328" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="38" font-weight="700" letter-spacing="-0.8">Slipstream</text>
-  <text x="122" y="128" fill="#57606a" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="15.5" font-weight="400">Zero-touch adaptive DPI bypass for Windows</text>
-
-  <!-- Subtle technical spec footer on left -->
-  <text x="48" y="176" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="12">Rust  /  WinDivert 2.2  /  Post-Quantum TLS  /  Failover DoH</text>
-
-  <!-- Right: Crisp packet-flow schematic -->
-  <!-- Track 1: Normal traffic -->
-  <text x="482" y="64" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="11">NORMAL TRAFFIC</text>
-  <line x1="482" y1="76" x2="906" y2="76" stroke="#8c959f" stroke-width="2" stroke-linecap="round"/>
-  <rect x="540" y="68" width="44" height="16" rx="4" fill="#ffffff" stroke="#8c959f"/>
-  <rect x="760" y="68" width="112" height="16" rx="4" fill="#ffffff" stroke="#d0d7de"/>
-  <text x="816" y="80" text-anchor="middle" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10">0% MODIFIED</text>
-  <circle cx="910" cy="76" r="4" fill="#57606a"/>
-
-  <!-- Track 2: Blocked SNI -->
-  <text x="482" y="132" fill="#047857" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="11">BLOCKED SNI</text>
-  <rect x="652" y="126" width="56" height="36" rx="6" fill="#fff8c5" stroke="#bf8700" stroke-dasharray="4 3"/>
-  <text x="680" y="148" text-anchor="middle" fill="#9a6700" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10.5" font-weight="600">DPI</text>
-
-  <path d="M482 144 L596 144 C618 144 624 114 652 114 L708 114 C736 114 742 144 764 144 L906 144" fill="none" stroke="#047857" stroke-width="2.2" stroke-linecap="round"/>
-  <path d="M596 144 C618 144 624 174 652 174 L708 174 C736 174 742 144 764 144" fill="none" stroke="#0891b2" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round"/>
-
-  <rect x="526" y="136" width="22" height="16" rx="3" fill="#d1fae5" stroke="#047857"/>
-  <rect x="553" y="136" width="22" height="16" rx="3" fill="#d1fae5" stroke="#047857"/>
-  <rect x="780" y="136" width="92" height="16" rx="4" fill="#d1fae5" stroke="#047857"/>
-  <text x="826" y="148" text-anchor="middle" fill="#065f46" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10">DESYNC + OK</text>
-  <circle cx="910" cy="144" r="4" fill="#047857"/>
-
-  <text x="680" y="191" text-anchor="middle" fill="#57606a" font-family="ui-monospace, SFMono-Regular, Consolas, monospace" font-size="10">Auto-TTL  /  Disorder  /  RST Guard</text>
+  <text x="54" y="42" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="32" font-weight="600" letter-spacing="-0.6">Slipstream</text>
+  <text x="55" y="63" fill="#57606a" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400">Adaptive DPI bypass for Windows</text>
 </svg>
