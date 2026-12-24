@@ -80,6 +80,7 @@ pub struct SharedState {
     pub tracker: FlowTracker,
     pub ip_to_domain: DashMap<IpAddr, (String, Instant)>,
     pub ip_hops: DashMap<IpAddr, (u8, Instant)>,
+    pub ip_server_ttl: DashMap<IpAddr, (u8, Instant)>,
     pending_pq_hellos: DashMap<FlowKey, PendingPqHello>,
     pub metrics: EngineMetrics,
     pub recent_events: Mutex<VecDeque<LiveEvent>>,
@@ -100,6 +101,7 @@ impl SharedState {
             tracker: FlowTracker::new(),
             ip_to_domain: DashMap::with_capacity(1024),
             ip_hops: DashMap::with_capacity(1024),
+            ip_server_ttl: DashMap::with_capacity(1024),
             pending_pq_hellos: DashMap::with_capacity(256),
             metrics: EngineMetrics::default(),
             recent_events: Mutex::new(VecDeque::with_capacity(MAX_RECENT_EVENTS)),
@@ -140,13 +142,26 @@ impl SharedState {
     }
 
     pub fn record_ip_hops(&self, ip: IpAddr, inbound_ttl: u8) {
+        let now = Instant::now();
         if self.ip_hops.len() > 4096 {
-            let now = Instant::now();
             self.ip_hops
+                .retain(|_, (_, ts)| now.saturating_duration_since(*ts) < IP_DOMAIN_TTL);
+            self.ip_server_ttl
                 .retain(|_, (_, ts)| now.saturating_duration_since(*ts) < IP_DOMAIN_TTL);
         }
         let hops = estimate_hops_from_inbound_ttl(inbound_ttl);
-        self.ip_hops.insert(ip, (hops, Instant::now()));
+        self.ip_hops.insert(ip, (hops, now));
+        self.ip_server_ttl.insert(ip, (inbound_ttl, now));
+    }
+
+    pub fn lookup_ip_server_ttl(&self, ip: IpAddr) -> Option<u8> {
+        self.ip_server_ttl.get(&ip).and_then(|entry| {
+            if entry.1.elapsed() < IP_DOMAIN_TTL {
+                Some(entry.0)
+            } else {
+                None
+            }
+        })
     }
 
     pub fn lookup_ip_hops(&self, ip: IpAddr) -> Option<u8> {
@@ -190,16 +205,21 @@ impl SharedState {
 }
 
 /// Active outbound filter: HTTP/HTTPS + common Cloudflare alt-HTTPS ports, QUIC/443, and UDP/53.
-/// Games, Discord Voice UDP (50000-65535), Roblox UDP (49152-65535), and LAN traffic stay 100% in kernel.
-pub const OUTBOUND_FILTER: &str = "outbound and !loopback and ((tcp and (tcp.DstPort == 443 or tcp.DstPort == 80 or tcp.DstPort == 8443 or tcp.DstPort == 2053 or tcp.DstPort == 2083 or tcp.DstPort == 2087 or tcp.DstPort == 2096) and tcp.PayloadLength > 0) or (udp and (udp.DstPort == 443 or udp.DstPort == 53)))";
+/// `!impostor` guarantees injected packets never re-enter our own filter.
+pub const OUTBOUND_FILTER: &str = "!impostor and !loopback and outbound and ((tcp and (tcp.DstPort == 443 or tcp.DstPort == 80 or tcp.DstPort == 8443 or tcp.DstPort == 2053 or tcp.DstPort == 2083 or tcp.DstPort == 2087 or tcp.DstPort == 2096) and tcp.PayloadLength > 0) or (udp and (udp.DstPort == 443 or udp.DstPort == 53)))";
 
-/// Passive sniff-only inbound filter: observes SYN-ACK (for Auto-TTL hop distance BEFORE ClientHello!),
-/// TCP RST, and ServerHello/HTTP redirects without ever delaying downloads.
-pub const INBOUND_SNIFF_FILTER: &str = "inbound and !loopback and tcp and (tcp.SrcPort == 443 or tcp.SrcPort == 80 or tcp.SrcPort == 8443 or tcp.SrcPort == 2053 or tcp.SrcPort == 2083 or tcp.SrcPort == 2087 or tcp.SrcPort == 2096) and (tcp.Syn or tcp.Rst or tcp.PayloadLength > 0)";
+/// Passive sniff-only inbound filter: observes SYN-ACK (for Auto-TTL hop distance BEFORE ClientHello!)
+/// and ServerHello/HTTP redirects without ever delaying downloads.
+pub const INBOUND_SNIFF_FILTER: &str = "!impostor and !loopback and inbound and tcp and (tcp.SrcPort == 443 or tcp.SrcPort == 80 or tcp.SrcPort == 8443 or tcp.SrcPort == 2053 or tcp.SrcPort == 2083 or tcp.SrcPort == 2087 or tcp.SrcPort == 2096) and (tcp.Syn or tcp.PayloadLength > 0)";
+
+/// Lightweight active inbound filter ONLY for TCP RST packets (zero download overhead!).
+/// Drops forged passive-DPI RST packets while letting legitimate resets through.
+pub const INBOUND_RST_FILTER: &str = "!impostor and !loopback and inbound and tcp and tcp.Rst and (tcp.SrcPort == 443 or tcp.SrcPort == 80 or tcp.SrcPort == 8443 or tcp.SrcPort == 2053 or tcp.SrcPort == 2083 or tcp.SrcPort == 2087 or tcp.SrcPort == 2096)";
 
 pub struct RunningEngine {
     outbound_handle: Arc<WinDivertHandle>,
     inbound_handle: Arc<WinDivertHandle>,
+    rst_handle: Arc<WinDivertHandle>,
     state: Arc<SharedState>,
 }
 
@@ -216,13 +236,19 @@ impl RunningEngine {
             0,
         )?);
         let inbound_handle = Arc::new(WinDivertHandle::open(
-            api,
+            api.clone(),
             INBOUND_SNIFF_FILTER,
             900,
             WINDIVERT_FLAG_SNIFF | WINDIVERT_FLAG_RECV_ONLY,
         )?);
+        let rst_handle = Arc::new(WinDivertHandle::open(
+            api,
+            INBOUND_RST_FILTER,
+            950,
+            0,
+        )?);
 
-        info!("WinDivert engine started (Outbound Desync + Passive Inbound Observer)");
+        info!("WinDivert engine started (Outbound Desync + Passive Inbound Observer + Forged-RST Guard)");
 
         {
             let h = outbound_handle.clone();
@@ -241,9 +267,18 @@ impl RunningEngine {
                 .spawn(move || inbound_sniff_loop(h, s))?;
         }
 
+        {
+            let h = rst_handle.clone();
+            let s = state.clone();
+            std::thread::Builder::new()
+                .name("slipstream-rst-guard".into())
+                .spawn(move || inbound_rst_loop(h, s))?;
+        }
+
         Ok(Self {
             outbound_handle,
             inbound_handle,
+            rst_handle,
             state,
         })
     }
@@ -252,6 +287,7 @@ impl RunningEngine {
         self.state.shutdown.store(true, Ordering::SeqCst);
         self.outbound_handle.shutdown();
         self.inbound_handle.shutdown();
+        self.rst_handle.shutdown();
         info!("WinDivert handles shut down cleanly");
     }
 }
@@ -313,15 +349,16 @@ fn outbound_loop(
                                 state_clone.record_ip_domain(ip, dom.clone());
                             }
                         }
-                        if let Some(reply_pkt) =
+                        if let Some(mut reply_pkt) =
                             build_udp_reply(&query_packet, &parsed, &reply_dns)
                         {
                             let mut reply_addr = addr;
                             reply_addr.set_outbound(false);
                             reply_addr.set_impostor(true);
-                            reply_addr.set_ip_checksum(true);
-                            reply_addr.set_udp_checksum(true);
-                            let _ = handle_clone.send(&reply_pkt, &reply_addr);
+                            handle_clone.calc_checksums(&mut reply_pkt, &mut reply_addr, 0);
+                            if let Err(e) = handle_clone.send(&reply_pkt, &reply_addr) {
+                                warn!("Failed to inject DoH DNS reply: {}", e);
+                            }
                         }
                     } else {
                         let _ = handle_clone.send(&query_packet, &addr);
@@ -635,37 +672,93 @@ fn inbound_sniff_loop(handle: Arc<WinDivertHandle>, state: Arc<SharedState>) {
             server_port: parsed.src_port,
         };
 
-        let is_rst = (parsed.tcp_flags & TCP_RST) != 0;
         let has_payload = parsed.payload_len > 0;
         let is_http_redirect =
             has_payload && parsed.src_port == 80 && is_dpi_http_block_response(parsed.payload(raw));
 
         if let Some(det) = state
             .tracker
-            .on_inbound_tcp(rev_key, is_rst, has_payload, is_http_redirect)
+            .on_inbound_tcp(rev_key, false, has_payload, is_http_redirect)
         {
-            if let Some((key, new_strat, was_new)) =
-                state.domains.learn_or_escalate(&det.domain, det.reason)
-            {
-                if was_new {
-                    state
-                        .metrics
-                        .auto_learned_count
-                        .fetch_add(1, Ordering::Relaxed);
+            handle_dpi_detection(&state, det.domain, det.reason);
+        }
+    }
+}
+
+fn inbound_rst_loop(handle: Arc<WinDivertHandle>, state: Arc<SharedState>) {
+    let mut buf = vec![0u8; 2048];
+    while !state.shutdown.load(Ordering::Relaxed) {
+        let (len, addr) = match handle.recv(&mut buf) {
+            Ok(v) => v,
+            Err(e) => {
+                if state.shutdown.load(Ordering::Relaxed) {
+                    break;
                 }
-                info!(
-                    "Auto-Hostlist {}: {} -> {:?} ({})",
-                    if was_new { "learned" } else { "escalated" },
-                    key,
-                    new_strat,
-                    det.reason
-                );
-                state.push_event(
-                    if was_new { "auto_learn" } else { "escalate" },
-                    &key,
-                    format!("{} -> {}", det.reason, new_strat.label()),
-                );
+                warn!("Inbound RST guard recv error: {}", e);
+                continue;
+            }
+        };
+
+        let raw = &buf[..len];
+        if !state.enabled.load(Ordering::Relaxed) {
+            let _ = handle.send(raw, &addr);
+            continue;
+        }
+
+        let Some(parsed) = ParsedPacket::parse(raw) else {
+            let _ = handle.send(raw, &addr);
+            continue;
+        };
+
+        let rev_key = FlowKey {
+            client_ip: parsed.dst_ip,
+            client_port: parsed.dst_port,
+            server_ip: parsed.src_ip,
+            server_port: parsed.src_port,
+        };
+
+        let expected_ttl = state.lookup_ip_server_ttl(parsed.src_ip);
+        let drop_forged = state
+            .tracker
+            .should_drop_forged_rst(rev_key, parsed.ttl, expected_ttl);
+
+        if state.config.read().auto_hostlist {
+            if let Some(det) = state.tracker.on_inbound_tcp(rev_key, true, false, false) {
+                handle_dpi_detection(&state, det.domain, det.reason);
             }
         }
+
+        if drop_forged {
+            debug!(
+                "Dropped forged DPI RST from {:?} (rst_ttl={}, expected_ttl={:?})",
+                parsed.src_ip, parsed.ttl, expected_ttl
+            );
+            continue;
+        }
+
+        let _ = handle.send(raw, &addr);
+    }
+}
+
+fn handle_dpi_detection(state: &Arc<SharedState>, domain: String, reason: &'static str) {
+    if let Some((key, new_strat, was_new)) = state.domains.learn_or_escalate(&domain, reason) {
+        if was_new {
+            state
+                .metrics
+                .auto_learned_count
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        info!(
+            "Auto-Hostlist {}: {} -> {:?} ({})",
+            if was_new { "learned" } else { "escalated" },
+            key,
+            new_strat,
+            reason
+        );
+        state.push_event(
+            if was_new { "auto_learn" } else { "escalate" },
+            &key,
+            format!("{} -> {}", reason, new_strat.label()),
+        );
     }
 }

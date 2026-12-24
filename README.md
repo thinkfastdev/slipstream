@@ -40,7 +40,7 @@ flowchart TD
 
 ## Quick start (Windows 64-bit)
 
-1. Download `Slipstream-v1.1.0-win64.zip` from the [Releases](https://github.com/thinkfastdev/slipstream/releases) page and extract it anywhere.
+1. Download `Slipstream-v1.1.1-win64.zip` from the [Releases](https://github.com/thinkfastdev/slipstream/releases) page and extract it anywhere.
 2. Close any other DPI tool (GoodbyeDPI, Zapret, Vol2Dpi, etc.) to avoid WinDivert conflicts.
 3. Double-click `Slipstream.exe` and approve the Administrator (UAC) prompt.
    - Slipstream flushes stale OS DNS cache, runs in the system tray, and opens its local dashboard at `http://127.0.0.1:17777`.

@@ -135,6 +135,32 @@ impl FlowTracker {
         None
     }
 
+    /// Check if an inbound TCP RST looks like a forged DPI reset on an active handshake
+    /// (arrived right after ClientHello before any ServerHello/payload).
+    pub fn should_drop_forged_rst(&self, key: FlowKey, rst_ttl: u8, expected_server_ttl: Option<u8>) -> bool {
+        let Some(entry) = self.flows.get(&key) else {
+            return false;
+        };
+        if entry.server_responded {
+            return false;
+        }
+        let elapsed = Instant::now().saturating_duration_since(entry.sent_at);
+        if elapsed > FAST_RST_WINDOW {
+            return false;
+        }
+        // If we observed the real server's SYN-ACK TTL, a forged DPI RST almost always has
+        // a different TTL (DPI sits closer to the user than the real server).
+        if let Some(exp_ttl) = expected_server_ttl {
+            if rst_ttl.abs_diff(exp_ttl) >= 2 {
+                return true;
+            }
+        }
+        // Even if TTL matches or wasn't recorded yet, a real server that just completed TCP
+        // SYN/SYN-ACK/ACK does not immediately RST a valid TLS ClientHello within 450ms
+        // before sending any ServerHello/TLS Alert.
+        entry.strategy_used.is_some()
+    }
+
     pub fn prune_expired(&self) {
         let now = Instant::now();
         self.flows
