@@ -1,6 +1,6 @@
 [package]
 name = "slipstream"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Slipstream — Zero-Touch Adaptive Windows DPI Bypass with Auto-Hostlist, Multi-ISP Presets, Selective QUIC Drop, and Failover DoH"
 

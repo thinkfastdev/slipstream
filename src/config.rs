@@ -8,28 +8,41 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum BypassMode {
+    /// Applies safe desync to all non-whitelisted HTTPS/HTTP traffic so any blocked site or CDN
+    /// works on the very first click without waiting for an initial reset.
+    Universal,
+    /// Leaves unlisted sites completely untouched and only bypasses starter, manual, and
+    /// auto-learned (Auto-Hostlist) domains.
+    Selective,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DesyncStrategy {
-    /// Split TLS ClientHello TCP payload cleanly right in the middle of the SNI hostname.
-    /// Safest strategy — 99.9% of servers reassemble standard TCP segments effortlessly.
+    /// Split TLS ClientHello TCP payload cleanly across the SNI hostname.
     SniSplit,
     /// Send the second TCP segment (post-SNI) before the first segment (out-of-order).
     SniDisorder,
     /// Split TLS ClientHello into 3 valid TCP segments (breaks TLS record header + SNI middle).
     MultiSplit,
+    /// Send a hop-safe low-TTL fake ClientHello followed by an out-of-order split real ClientHello.
+    /// Highly effective on Türk Telekom and Superonline; automatically skips fake packet on nearby servers.
+    FakeTtlDisorder,
     /// Send an out-of-window fake ClientHello (bad TCP seq) followed by split real ClientHello.
-    /// Highly effective on aggressive stateful DPIs (e.g. Superonline) even when NIC rewrites checksums.
     FakeBadSeqSplit,
     /// Send a bad-checksum fake ClientHello followed by split real ClientHello.
     FakeBadSumSplit,
-    /// Send a low-TTL fake ClientHello (SNI=www.google.com) followed by split real ClientHello.
+    /// Send a low-TTL fake ClientHello followed by in-order split real ClientHello.
     FakeTtlSplit,
 }
 
 impl DesyncStrategy {
-    pub const ESCALATION_ORDER: [DesyncStrategy; 6] = [
+    pub const ESCALATION_ORDER: [DesyncStrategy; 7] = [
         DesyncStrategy::SniSplit,
         DesyncStrategy::SniDisorder,
         DesyncStrategy::MultiSplit,
+        DesyncStrategy::FakeTtlDisorder,
         DesyncStrategy::FakeBadSeqSplit,
         DesyncStrategy::FakeBadSumSplit,
         DesyncStrategy::FakeTtlSplit,
@@ -45,6 +58,7 @@ impl DesyncStrategy {
             DesyncStrategy::SniSplit => "SNI Split (Safest)",
             DesyncStrategy::SniDisorder => "SNI Disorder (Out of Order)",
             DesyncStrategy::MultiSplit => "Multi Split (Header + SNI)",
+            DesyncStrategy::FakeTtlDisorder => "Fake Auto-TTL + Disorder (Recommended)",
             DesyncStrategy::FakeBadSeqSplit => "Fake BadSeq + Split",
             DesyncStrategy::FakeBadSumSplit => "Fake BadSum + Split",
             DesyncStrategy::FakeTtlSplit => "Fake TTL + Split",
@@ -104,27 +118,31 @@ pub fn all_doh_providers() -> Vec<DohProvider> {
 pub struct AppConfig {
     /// Enable/disable DPI bypass engine on startup.
     pub enabled: bool,
+    /// Universal (all non-whitelisted traffic works on first click) or Selective (Auto-Hostlist only).
+    pub bypass_mode: BypassMode,
     /// Active ISP preset name for display & quick setup.
     pub isp_preset: IspPreset,
-    /// Automatically detect DPI blocks (fast RST / ClientHello retransmission) and learn domains.
+    /// Automatically detect DPI blocks (fast RST / ClientHello retransmission) and learn/escalate domains.
     pub auto_hostlist: bool,
-    /// Drop outbound UDP/443 QUIC Initial packets ONLY for domains in the bypass list.
+    /// Drop outbound UDP/443 QUIC Initial packets so browsers use desynced TCP/TLS cleanly.
     pub selective_quic_drop: bool,
     /// Intercept outbound plaintext UDP/53 DNS and forward over encrypted DoH.
     pub doh_enabled: bool,
     /// Preferred DoH provider name ("cloudflare", "quad9", "adguard", "google").
     pub doh_provider: String,
-    /// Default strategy for newly learned or starter domains.
+    /// Default strategy for newly learned, starter, or Universal-mode traffic.
     pub default_strategy: DesyncStrategy,
-    /// TTL used for `fake_ttl_split` strategy (auto-calibrated by Auto-Tune).
+    /// Fallback TTL used for Fake TTL strategies when hop distance is unknown.
     pub fake_ttl: u8,
+    /// Automatically compute safe per-server TTL from inbound SYN-ACK hop count so nearby servers are never polluted.
+    pub auto_ttl: bool,
     /// Local dashboard listen address.
     pub dashboard_addr: String,
-    /// Seed small safe starter list for common blocks (Discord, Roblox, Wattpad, etc.).
+    /// Seed safe starter list for commonly blocked apps in Selective mode.
     pub use_starter_list: bool,
     /// Domains that must NEVER be touched (strict passthrough).
     pub whitelist: Vec<String>,
-    /// Domains forced into bypass regardless of auto-detection.
+    /// Domains forced into bypass regardless of mode.
     pub manual_bypass: Vec<String>,
 }
 
@@ -132,13 +150,15 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            bypass_mode: BypassMode::Universal,
             isp_preset: IspPreset::Auto,
             auto_hostlist: true,
             selective_quic_drop: true,
             doh_enabled: true,
             doh_provider: "cloudflare".to_string(),
-            default_strategy: DesyncStrategy::SniSplit,
+            default_strategy: DesyncStrategy::FakeTtlDisorder,
             fake_ttl: 5,
+            auto_ttl: true,
             dashboard_addr: "127.0.0.1:17777".to_string(),
             use_starter_list: true,
             whitelist: default_safe_whitelist(),
@@ -178,24 +198,25 @@ impl AppConfig {
         self.auto_hostlist = true;
         self.selective_quic_drop = true;
         self.doh_enabled = true;
+        self.auto_ttl = true;
         match preset {
-            IspPreset::Auto | IspPreset::TurkNet => {
-                self.default_strategy = DesyncStrategy::SniSplit;
-                self.doh_provider = "cloudflare".into();
-                self.fake_ttl = 5;
-            }
-            IspPreset::TurkTelekom => {
-                self.default_strategy = DesyncStrategy::SniSplit;
+            IspPreset::Auto | IspPreset::TurkTelekom => {
+                self.default_strategy = DesyncStrategy::FakeTtlDisorder;
                 self.doh_provider = "cloudflare".into();
                 self.fake_ttl = 5;
             }
             IspPreset::Superonline => {
-                self.default_strategy = DesyncStrategy::FakeTtlSplit;
+                self.default_strategy = DesyncStrategy::FakeTtlDisorder;
                 self.doh_provider = "adguard".into();
                 self.fake_ttl = 4;
             }
-            IspPreset::VodafoneKablonet => {
+            IspPreset::TurkNet => {
                 self.default_strategy = DesyncStrategy::SniDisorder;
+                self.doh_provider = "cloudflare".into();
+                self.fake_ttl = 5;
+            }
+            IspPreset::VodafoneKablonet => {
+                self.default_strategy = DesyncStrategy::FakeTtlDisorder;
                 self.doh_provider = "cloudflare".into();
                 self.fake_ttl = 5;
             }
@@ -260,8 +281,7 @@ pub fn app_data_paths() -> (PathBuf, PathBuf, PathBuf) {
     )
 }
 
-/// Starter list for widely blocked TR services so they open instantly on first visit
-/// without waiting for an initial timeout/RST cycle.
+/// Starter list for commonly blocked services (used in Selective mode).
 pub fn default_starter_domains() -> &'static [&'static str] {
     &[
         "discord.com",
@@ -269,10 +289,16 @@ pub fn default_starter_domains() -> &'static [&'static str] {
         "discordapp.com",
         "discordapp.net",
         "discord.media",
+        "discord.co",
+        "discordcdn.com",
         "discordstatus.com",
         "dis.gd",
         "roblox.com",
         "rbxcdn.com",
+        "rbx.com",
+        "rbxtrk.com",
+        "rbxinfra.net",
+        "robloxlabs.com",
         "wattpad.com",
         "imgur.com",
         "pastebin.com",

@@ -40,25 +40,31 @@ flowchart TD
 
 ## Quick start (Windows 64-bit)
 
-1. Download `Slipstream-v1.0.0-win64.zip` from the [Releases](https://github.com/thinkfastdev/slipstream/releases) page and extract it anywhere.
+1. Download `Slipstream-v1.1.0-win64.zip` from the [Releases](https://github.com/thinkfastdev/slipstream/releases) page and extract it anywhere.
 2. Close any other DPI tool (GoodbyeDPI, Zapret, Vol2Dpi, etc.) to avoid WinDivert conflicts.
 3. Double-click `Slipstream.exe` and approve the Administrator (UAC) prompt.
-   - Slipstream runs in the system tray and opens its local dashboard at `http://127.0.0.1:17777`.
-   - Click **Run Line Test (Auto-Tune)** or pick an ISP preset (**Auto / Generic**, **Türk Telekom**, **Turkcell Superonline**, **TurkNet**, **Vodafone / Kablonet**).
-   - Enable **Start automatically on Windows logon** in the dashboard if you want silent startup without UAC prompts.
+   - Slipstream flushes stale OS DNS cache, runs in the system tray, and opens its local dashboard at `http://127.0.0.1:17777`.
+   - **Universal Mode** is enabled by default so any blocked website, CDN, or desktop app works on the first click while banking/government sites stay untouched.
+   - Click **Run Line Test (Auto-Tune)** or pick an ISP preset (**Auto / Any ISP**, **Türk Telekom**, **Superonline**, **TurkNet**, **Vodafone / Kablonet**).
+   - Enable **Start automatically when Windows boots** if you want silent startup without UAC prompts.
 
 Double-clicking `Slipstream.exe` while it is already running opens the dashboard directly without prompting for UAC again. All configuration (`config.toml`, `rules.json`, `slipstream.log`) stays portable in the same directory as `Slipstream.exe`.
 
-## Desync strategies
+## Desync strategies and Post-Quantum TLS
 
-Slipstream starts from the least invasive strategy and escalates per domain only when needed:
+Modern Chromium-based browsers (Chrome, Edge, Brave) and Electron apps (such as Discord) send Post-Quantum TLS 1.3 `ClientHello` packets (`X25519MLKEM768`) larger than 1460 bytes, which Windows splits across two TCP segments with the SNI often landing in the second segment. Slipstream tracks multi-segment `ClientHello` continuations and applies desync to both the TLS header segment and the continuation SNI segment.
+
+Slipstream measures each destination server's hop distance passively from inbound `SYN-ACK` TTL values (`Auto-TTL`), automatically skipping fake packets on nearby servers (`<= 4` hops) so local CDNs and portals are never disrupted.
+
+Available strategies:
 
 1. `sni_split`: Splits the TLS `ClientHello` TCP payload cleanly across the middle of the SNI hostname.
 2. `sni_disorder`: Sends the post-SNI segment before the first segment (RFC-valid out-of-order TCP reassembly).
 3. `multi_split`: Splits both the 5-byte TLS record header and the SNI hostname across three TCP segments.
-4. `fake_bad_seq_split`: Sends an out-of-window fake `ClientHello` before the split real `ClientHello`.
-5. `fake_bad_sum_split`: Sends a fake `ClientHello` with an intentionally invalid TCP checksum before the split real packet.
-6. `fake_ttl_split`: Sends a low-TTL fake `ClientHello` (auto-tuned between TTL 3 and 6) before the split real packet.
+4. `fake_ttl_disorder`: Sends a hop-safe Auto-TTL fake `ClientHello` followed by an out-of-order split real `ClientHello` (default).
+5. `fake_bad_seq_split`: Sends an out-of-window fake `ClientHello` before the split real `ClientHello`.
+6. `fake_bad_sum_split`: Sends a fake `ClientHello` with an intentionally invalid TCP checksum before the split real packet.
+7. `fake_ttl_split`: Sends a hop-safe low-TTL fake `ClientHello` before the in-order split real packet.
 
 All strategies preserve the exact real TCP stream byte length so Windows TCP sequence and ACK tracking never drifts.
 
@@ -88,7 +94,7 @@ cargo test
 powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
 ```
 
-The packaged folder and zip are written to `share\Slipstream-v1.0.0-win64\`.
+The packaged folder and zip are written to `share\Slipstream-v1.1.0-win64\`.
 
 ## Privacy and security
 

@@ -12,7 +12,8 @@ use crate::autotune::{run_auto_tune, AutoTuneReport};
 use crate::config::{AppConfig, DesyncStrategy, IspPreset, LearnedRule};
 use crate::engine::{LiveEvent, MetricsSnapshot, SharedState};
 use crate::system::{
-    detect_conflicting_dpi_processes, is_autostart_enabled, set_autostart_enabled,
+    detect_conflicting_dpi_processes, flush_windows_dns_cache, is_autostart_enabled,
+    set_autostart_enabled,
 };
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
@@ -147,6 +148,7 @@ async fn apply_preset(
     cfg.apply_isp_preset(req.preset);
     let label = format!("{:?}", req.preset);
     state.apply_updated_config(cfg);
+    std::thread::spawn(flush_windows_dns_cache);
     state.push_event("system", "ISP Preset", format!("Profile applied: {}", label));
     StatusCode::OK
 }
@@ -221,7 +223,8 @@ async fn remove_learned(
 
 async fn flush_dns(State(state): State<Arc<SharedState>>) -> impl IntoResponse {
     state.dns.clear_cache();
-    state.push_event("dns", "cache", "DoH DNS cache cleared");
+    std::thread::spawn(flush_windows_dns_cache);
+    state.push_event("dns", "cache", "Cleared Slipstream & Windows DNS cache");
     StatusCode::OK
 }
 

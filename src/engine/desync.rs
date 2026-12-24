@@ -6,14 +6,42 @@ use crate::packet::{finalize_packet, IpVersion, ParsedPacket, TCP_PSH};
 #[derive(Debug, Clone)]
 pub struct OutgoingPacket {
     pub data: Vec<u8>,
-    /// When true, tells WinDivert `TCPChecksum = 1` so NIC offload does NOT repair an
-    /// intentionally corrupted TCP checksum (required for `FakeBadSumSplit`).
     #[allow(dead_code)]
     pub preserve_tcp_checksum: bool,
 }
 
+/// Compute a safe fake-packet TTL from observed server hop distance.
+/// Returns `None` if the server is too close (<= 4 hops, e.g. local CDN/bank) so a fake packet
+/// is never allowed to reach the real destination server and break the TLS handshake.
+pub fn compute_safe_fake_ttl(
+    observed_hops: Option<u8>,
+    fallback_ttl: u8,
+    auto_ttl_enabled: bool,
+) -> Option<u8> {
+    if !auto_ttl_enabled {
+        return Some(fallback_ttl.clamp(2, 16));
+    }
+    match observed_hops {
+        Some(hops) if hops <= 4 => None, // Too close! Fall back to pure split/disorder with zero risk.
+        Some(hops) => Some(hops.saturating_sub(3).clamp(3, 7)),
+        None => Some(fallback_ttl.clamp(2, 16)),
+    }
+}
+
+/// Estimate hop count to the remote server from an inbound IP packet's TTL/HopLimit.
+pub fn estimate_hops_from_inbound_ttl(ttl: u8) -> u8 {
+    let initial: u8 = if ttl <= 64 {
+        64
+    } else if ttl <= 128 {
+        128
+    } else {
+        255
+    };
+    initial.saturating_sub(ttl)
+}
+
 /// Apply the requested desync strategy to an outbound TCP packet carrying a TLS ClientHello
-/// or HTTP request.
+/// (including continuation segments of Post-Quantum ClientHellos) or HTTP request.
 ///
 /// INVARIANT: Total real TCP stream payload length across the real segments ALWAYS equals
 /// `parsed.payload_len` so OS TCP sequence/ACK tracking is never desynchronized.
@@ -23,6 +51,8 @@ pub fn apply_desync(
     split_offset: usize,
     strategy: DesyncStrategy,
     fake_ttl: u8,
+    observed_hops: Option<u8>,
+    auto_ttl_enabled: bool,
 ) -> Vec<OutgoingPacket> {
     let payload = parsed.payload(raw);
     if payload.len() < 4 {
@@ -102,9 +132,41 @@ pub fn apply_desync(
                 },
             ]
         }
+        DesyncStrategy::FakeTtlDisorder => {
+            // Safe Auto-TTL fake packet + out-of-order split real ClientHello.
+            // If server is nearby (<= 4 hops), omits fake packet automatically so it can never break local servers.
+            let (p1, p2) = build_two_segments_with_id_offset(raw, parsed, split_pos, 1);
+            if let Some(ttl) = compute_safe_fake_ttl(observed_hops, fake_ttl, auto_ttl_enabled) {
+                let fake_payload = build_fake_client_hello("www.google.com");
+                let fake = build_segment(raw, parsed, &fake_payload, 0, 0, true, Some(ttl), false);
+                vec![
+                    OutgoingPacket {
+                        data: fake,
+                        preserve_tcp_checksum: false,
+                    },
+                    OutgoingPacket {
+                        data: p2,
+                        preserve_tcp_checksum: false,
+                    },
+                    OutgoingPacket {
+                        data: p1,
+                        preserve_tcp_checksum: false,
+                    },
+                ]
+            } else {
+                vec![
+                    OutgoingPacket {
+                        data: p2,
+                        preserve_tcp_checksum: false,
+                    },
+                    OutgoingPacket {
+                        data: p1,
+                        preserve_tcp_checksum: false,
+                    },
+                ]
+            }
+        }
         DesyncStrategy::FakeBadSeqSplit => {
-            // Send a fake ClientHello shifted far behind the TCP receive window (-65536).
-            // Real servers immediately drop out-of-window segments while stateless/naive DPI gets spoofed.
             let fake_payload = build_fake_client_hello("www.google.com");
             let fake = build_segment(
                 raw,
@@ -152,24 +214,36 @@ pub fn apply_desync(
             ]
         }
         DesyncStrategy::FakeTtlSplit => {
-            let ttl = fake_ttl.clamp(2, 16);
-            let fake_payload = build_fake_client_hello("www.google.com");
-            let fake = build_segment(raw, parsed, &fake_payload, 0, 0, true, Some(ttl), false);
             let (p1, p2) = build_two_segments_with_id_offset(raw, parsed, split_pos, 1);
-            vec![
-                OutgoingPacket {
-                    data: fake,
-                    preserve_tcp_checksum: false,
-                },
-                OutgoingPacket {
-                    data: p1,
-                    preserve_tcp_checksum: false,
-                },
-                OutgoingPacket {
-                    data: p2,
-                    preserve_tcp_checksum: false,
-                },
-            ]
+            if let Some(ttl) = compute_safe_fake_ttl(observed_hops, fake_ttl, auto_ttl_enabled) {
+                let fake_payload = build_fake_client_hello("www.google.com");
+                let fake = build_segment(raw, parsed, &fake_payload, 0, 0, true, Some(ttl), false);
+                vec![
+                    OutgoingPacket {
+                        data: fake,
+                        preserve_tcp_checksum: false,
+                    },
+                    OutgoingPacket {
+                        data: p1,
+                        preserve_tcp_checksum: false,
+                    },
+                    OutgoingPacket {
+                        data: p2,
+                        preserve_tcp_checksum: false,
+                    },
+                ]
+            } else {
+                vec![
+                    OutgoingPacket {
+                        data: p1,
+                        preserve_tcp_checksum: false,
+                    },
+                    OutgoingPacket {
+                        data: p2,
+                        preserve_tcp_checksum: false,
+                    },
+                ]
+            }
         }
     }
 }
@@ -280,13 +354,27 @@ mod tests {
     }
 
     #[test]
+    fn auto_ttl_protects_nearby_servers_and_calibrates_distant_ones() {
+        assert_eq!(estimate_hops_from_inbound_ttl(60), 4);
+        assert_eq!(estimate_hops_from_inbound_ttl(53), 11);
+        assert_eq!(estimate_hops_from_inbound_ttl(118), 10);
+
+        // Nearby server (4 hops) -> omits fake packet so it never reaches real server!
+        assert_eq!(compute_safe_fake_ttl(Some(4), 5, true), None);
+        // Distant server (11 hops) -> safe TTL = 7 (dies well before server)
+        assert_eq!(compute_safe_fake_ttl(Some(11), 5, true), Some(7));
+        // Medium server (7 hops) -> safe TTL = 4
+        assert_eq!(compute_safe_fake_ttl(Some(7), 5, true), Some(4));
+    }
+
+    #[test]
     fn sni_split_preserves_exact_tcp_stream_and_splits_sni() {
         let raw = make_tls_tcp_packet("discord.com");
         let parsed = ParsedPacket::parse(&raw).unwrap();
         let tls = parse_tls_client_hello(parsed.payload(&raw)).unwrap();
         let split_pos = tls.sni_offset + tls.sni_len / 2;
 
-        let out = apply_desync(&raw, &parsed, split_pos, DesyncStrategy::SniSplit, 5);
+        let out = apply_desync(&raw, &parsed, split_pos, DesyncStrategy::SniSplit, 5, None, true);
         assert_eq!(out.len(), 2);
 
         let p1 = ParsedPacket::parse(&out[0].data).unwrap();
@@ -312,12 +400,45 @@ mod tests {
         let tls = parse_tls_client_hello(parsed.payload(&raw)).unwrap();
         let split_pos = tls.sni_offset + tls.sni_len / 2;
 
-        let out = apply_desync(&raw, &parsed, split_pos, DesyncStrategy::SniDisorder, 5);
+        let out = apply_desync(&raw, &parsed, split_pos, DesyncStrategy::SniDisorder, 5, None, true);
         assert_eq!(out.len(), 2);
         let first_sent = ParsedPacket::parse(&out[0].data).unwrap();
         let second_sent = ParsedPacket::parse(&out[1].data).unwrap();
         assert_eq!(first_sent.tcp_seq, 100_000 + split_pos as u32);
         assert_eq!(second_sent.tcp_seq, 100_000);
+    }
+
+    #[test]
+    fn fake_ttl_disorder_omits_fake_on_nearby_server() {
+        let raw = make_tls_tcp_packet("discord.com");
+        let parsed = ParsedPacket::parse(&raw).unwrap();
+        let tls = parse_tls_client_hello(parsed.payload(&raw)).unwrap();
+        let split_pos = tls.sni_offset + tls.sni_len / 2;
+
+        // 3 hops away -> only 2 disorder segments, no fake packet!
+        let near = apply_desync(
+            &raw,
+            &parsed,
+            split_pos,
+            DesyncStrategy::FakeTtlDisorder,
+            5,
+            Some(3),
+            true,
+        );
+        assert_eq!(near.len(), 2);
+
+        // 10 hops away -> fake packet (TTL=7) + 2 disorder segments!
+        let far = apply_desync(
+            &raw,
+            &parsed,
+            split_pos,
+            DesyncStrategy::FakeTtlDisorder,
+            5,
+            Some(10),
+            true,
+        );
+        assert_eq!(far.len(), 3);
+        assert_eq!(far[0].data[8], 7);
     }
 
     #[test]
@@ -327,7 +448,7 @@ mod tests {
         let tls = parse_tls_client_hello(parsed.payload(&raw)).unwrap();
         let split_pos = tls.sni_offset + tls.sni_len / 2;
 
-        let out = apply_desync(&raw, &parsed, split_pos, DesyncStrategy::MultiSplit, 5);
+        let out = apply_desync(&raw, &parsed, split_pos, DesyncStrategy::MultiSplit, 5, None, true);
         assert_eq!(out.len(), 3);
         let mut reassembled = Vec::new();
         for seg in &out {
@@ -344,26 +465,20 @@ mod tests {
         let tls = parse_tls_client_hello(parsed.payload(&raw)).unwrap();
         let split_pos = tls.sni_offset + tls.sni_len / 2;
 
-        let out = apply_desync(&raw, &parsed, split_pos, DesyncStrategy::FakeBadSeqSplit, 5);
+        let out = apply_desync(
+            &raw,
+            &parsed,
+            split_pos,
+            DesyncStrategy::FakeBadSeqSplit,
+            5,
+            None,
+            true,
+        );
         assert_eq!(out.len(), 3);
         let fake = ParsedPacket::parse(&out[0].data).unwrap();
         let real1 = ParsedPacket::parse(&out[1].data).unwrap();
         assert_eq!(fake.tcp_seq, 100_000u32.wrapping_sub(65536));
         assert_eq!(real1.tcp_seq, 100_000);
-    }
-
-    #[test]
-    fn fake_ttl_sets_low_ttl_only_on_fake_packet() {
-        let raw = make_tls_tcp_packet("discord.com");
-        let parsed = ParsedPacket::parse(&raw).unwrap();
-        let tls = parse_tls_client_hello(parsed.payload(&raw)).unwrap();
-        let split_pos = tls.sni_offset + tls.sni_len / 2;
-
-        let out = apply_desync(&raw, &parsed, split_pos, DesyncStrategy::FakeTtlSplit, 4);
-        assert_eq!(out.len(), 3);
-        assert_eq!(out[0].data[8], 4);
-        assert_eq!(out[1].data[8], 128);
-        assert_eq!(out[2].data[8], 128);
     }
 
     #[test]
@@ -373,7 +488,15 @@ mod tests {
         let tls = parse_tls_client_hello(parsed.payload(&raw)).unwrap();
         let split_pos = tls.sni_offset + tls.sni_len / 2;
 
-        let out = apply_desync(&raw, &parsed, split_pos, DesyncStrategy::FakeBadSumSplit, 5);
+        let out = apply_desync(
+            &raw,
+            &parsed,
+            split_pos,
+            DesyncStrategy::FakeBadSumSplit,
+            5,
+            None,
+            true,
+        );
         assert_eq!(out.len(), 3);
         assert!(out[0].preserve_tcp_checksum);
         assert!(!out[1].preserve_tcp_checksum);

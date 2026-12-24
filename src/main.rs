@@ -153,6 +153,9 @@ fn run(
     let state = SharedState::new(cfg, config_path, rules_path)?;
     let engine = Arc::new(RunningEngine::start(api, state.clone(), rt.handle().clone())?);
 
+    // Clear stale ISP-poisoned DNS entries from Windows cache right after engine starts.
+    std::thread::spawn(crate::system::flush_windows_dns_cache);
+
     {
         let s = state.clone();
         rt.spawn(async move {

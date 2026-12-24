@@ -16,20 +16,23 @@ use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use tracing::{debug, info, warn};
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, BypassMode};
 use crate::dns::DnsResolver;
 use crate::packet::http::{is_dpi_http_block_response, parse_http_host};
-use crate::packet::tls::{is_quic_initial, parse_tls_client_hello};
+use crate::packet::tls::{
+    find_sni_in_continuation, inspect_tls_client_hello, is_quic_initial, TlsClientHelloParse,
+};
 use crate::packet::{build_udp_reply, ParsedPacket, IPPROTO_TCP, IPPROTO_UDP, TCP_RST};
 use crate::windivert::ffi::{WinDivertApi, WINDIVERT_FLAG_RECV_ONLY, WINDIVERT_FLAG_SNIFF};
 use crate::windivert::WinDivertHandle;
 
-use self::desync::apply_desync;
+use self::desync::{apply_desync, estimate_hops_from_inbound_ttl};
 use self::domain::{DomainDecision, DomainManager};
 use self::tracker::{FlowKey, FlowTracker};
 
 const MAX_RECENT_EVENTS: usize = 150;
 const IP_DOMAIN_TTL: Duration = Duration::from_secs(600);
+const PQ_PENDING_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LiveEvent {
@@ -62,6 +65,12 @@ pub struct MetricsSnapshot {
     pub active_flows: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct PendingPqHello {
+    expected_seq: u32,
+    started_at: Instant,
+}
+
 pub struct SharedState {
     pub config_path: PathBuf,
     pub config: RwLock<AppConfig>,
@@ -70,6 +79,8 @@ pub struct SharedState {
     pub domains: DomainManager,
     pub tracker: FlowTracker,
     pub ip_to_domain: DashMap<IpAddr, (String, Instant)>,
+    pub ip_hops: DashMap<IpAddr, (u8, Instant)>,
+    pending_pq_hellos: DashMap<FlowKey, PendingPqHello>,
     pub metrics: EngineMetrics,
     pub recent_events: Mutex<VecDeque<LiveEvent>>,
     pub dns: Arc<DnsResolver>,
@@ -88,6 +99,8 @@ impl SharedState {
             domains,
             tracker: FlowTracker::new(),
             ip_to_domain: DashMap::with_capacity(1024),
+            ip_hops: DashMap::with_capacity(1024),
+            pending_pq_hellos: DashMap::with_capacity(256),
             metrics: EngineMetrics::default(),
             recent_events: Mutex::new(VecDeque::with_capacity(MAX_RECENT_EVENTS)),
             dns,
@@ -126,6 +139,26 @@ impl SharedState {
         })
     }
 
+    pub fn record_ip_hops(&self, ip: IpAddr, inbound_ttl: u8) {
+        if self.ip_hops.len() > 4096 {
+            let now = Instant::now();
+            self.ip_hops
+                .retain(|_, (_, ts)| now.saturating_duration_since(*ts) < IP_DOMAIN_TTL);
+        }
+        let hops = estimate_hops_from_inbound_ttl(inbound_ttl);
+        self.ip_hops.insert(ip, (hops, Instant::now()));
+    }
+
+    pub fn lookup_ip_hops(&self, ip: IpAddr) -> Option<u8> {
+        self.ip_hops.get(&ip).and_then(|entry| {
+            if entry.1.elapsed() < IP_DOMAIN_TTL {
+                Some(entry.0)
+            } else {
+                None
+            }
+        })
+    }
+
     pub fn metrics_snapshot(&self) -> MetricsSnapshot {
         MetricsSnapshot {
             enabled: self.enabled.load(Ordering::Relaxed),
@@ -156,13 +189,13 @@ impl SharedState {
     }
 }
 
-/// Active outbound filter: ONLY intercepts outbound HTTP/HTTPS payloads, QUIC/443, and UDP/53.
-/// All games, high-port UDP, downloads, and LAN/loopback traffic stay 100% in kernel space.
-pub const OUTBOUND_FILTER: &str = "outbound and !loopback and ((tcp and (tcp.DstPort == 443 or tcp.DstPort == 80) and tcp.PayloadLength > 0) or (udp and (udp.DstPort == 443 or udp.DstPort == 53)))";
+/// Active outbound filter: HTTP/HTTPS + common Cloudflare alt-HTTPS ports, QUIC/443, and UDP/53.
+/// Games, Discord Voice UDP (50000-65535), Roblox UDP (49152-65535), and LAN traffic stay 100% in kernel.
+pub const OUTBOUND_FILTER: &str = "outbound and !loopback and ((tcp and (tcp.DstPort == 443 or tcp.DstPort == 80 or tcp.DstPort == 8443 or tcp.DstPort == 2053 or tcp.DstPort == 2083 or tcp.DstPort == 2087 or tcp.DstPort == 2096) and tcp.PayloadLength > 0) or (udp and (udp.DstPort == 443 or udp.DstPort == 53)))";
 
-/// Passive sniff-only inbound filter: NEVER delays or blocks downloads; only observes RST and
-/// ServerHello/HTTP responses to feed the Auto-Hostlist DPI detector.
-pub const INBOUND_SNIFF_FILTER: &str = "inbound and !loopback and tcp and (tcp.SrcPort == 443 or tcp.SrcPort == 80) and (tcp.Rst or tcp.PayloadLength > 0)";
+/// Passive sniff-only inbound filter: observes SYN-ACK (for Auto-TTL hop distance BEFORE ClientHello!),
+/// TCP RST, and ServerHello/HTTP redirects without ever delaying downloads.
+pub const INBOUND_SNIFF_FILTER: &str = "inbound and !loopback and tcp and (tcp.SrcPort == 443 or tcp.SrcPort == 80 or tcp.SrcPort == 8443 or tcp.SrcPort == 2053 or tcp.SrcPort == 2083 or tcp.SrcPort == 2087 or tcp.SrcPort == 2096) and (tcp.Syn or tcp.Rst or tcp.PayloadLength > 0)";
 
 pub struct RunningEngine {
     outbound_handle: Arc<WinDivertHandle>,
@@ -189,24 +222,22 @@ impl RunningEngine {
             WINDIVERT_FLAG_SNIFF | WINDIVERT_FLAG_RECV_ONLY,
         )?);
 
-        info!("WinDivert engine started (Zero-Touch Outbound + Passive Inbound Observer)");
+        info!("WinDivert engine started (Outbound Desync + Passive Inbound Observer)");
 
-        // Spawn outbound packet loop on dedicated OS thread for minimal latency.
         {
             let h = outbound_handle.clone();
             let s = state.clone();
             let rt = rt_handle.clone();
             std::thread::Builder::new()
-                .name("tfs-outbound".into())
+                .name("slipstream-outbound".into())
                 .spawn(move || outbound_loop(h, s, rt))?;
         }
 
-        // Spawn passive inbound observer loop on dedicated OS thread.
         {
             let h = inbound_handle.clone();
             let s = state.clone();
             std::thread::Builder::new()
-                .name("tfs-inbound-sniff".into())
+                .name("slipstream-inbound".into())
                 .spawn(move || inbound_sniff_loop(h, s))?;
         }
 
@@ -245,7 +276,6 @@ fn outbound_loop(
 
         let raw = &buf[..len];
 
-        // If paused, immediately re-inject 100% untouched.
         if !state.enabled.load(Ordering::Relaxed) {
             let _ = handle.send(raw, &addr);
             continue;
@@ -256,7 +286,7 @@ fn outbound_loop(
             continue;
         };
 
-        // 1. Plaintext UDP/53 DNS -> Built-in cached DoH (skip LAN/private queries).
+        // 1. Plaintext UDP/53 DNS -> Built-in cached DoH with automatic failover.
         if parsed.protocol == IPPROTO_UDP && parsed.dst_port == 53 {
             let doh_on = state.config.read().doh_enabled;
             if doh_on && state.dns.should_intercept(parsed.payload(raw)) {
@@ -294,7 +324,6 @@ fn outbound_loop(
                             let _ = handle_clone.send(&reply_pkt, &reply_addr);
                         }
                     } else {
-                        // Fallback: let original DNS packet pass if DoH temporarily unreachable.
                         let _ = handle_clone.send(&query_packet, &addr);
                     }
                 });
@@ -304,137 +333,263 @@ fn outbound_loop(
             continue;
         }
 
-        // 2. Outbound UDP/443 (QUIC): drop ONLY for bypassed domains so browser falls back to TCP.
+        // 2. Outbound UDP/443 (QUIC Initial):
+        //    - Universal mode: drop for all non-whitelisted traffic so browsers immediately use
+        //      desynced TCP/TLS 1.3 (prevents 5s QUIC hangs on Discord, 4chan, media CDNs).
+        //    - Selective mode: drop ONLY for IPs mapped to bypassed domains.
         if parsed.protocol == IPPROTO_UDP && parsed.dst_port == 443 {
-            let selective_quic = state.config.read().selective_quic_drop;
-            if selective_quic && is_quic_initial(parsed.payload(raw)) {
-                if let Some(domain) = state.lookup_ip_domain(parsed.dst_ip) {
-                    if matches!(state.domains.decide(&domain), DomainDecision::Bypass(_)) {
-                        state
-                            .metrics
-                            .quic_dropped_count
-                            .fetch_add(1, Ordering::Relaxed);
-                        debug!("Selective QUIC drop for bypassed domain {}", domain);
-                        // Drop silently -> browser instantly falls back to TCP 443.
-                        continue;
-                    }
+            let (quic_drop, mode) = {
+                let cfg = state.config.read();
+                (cfg.selective_quic_drop, cfg.bypass_mode)
+            };
+            if quic_drop && is_quic_initial(parsed.payload(raw)) {
+                let known_domain = state.lookup_ip_domain(parsed.dst_ip);
+                let should_drop = match (mode, known_domain.as_deref()) {
+                    (_, Some(d)) => matches!(state.domains.decide(d), DomainDecision::Bypass(_)),
+                    (BypassMode::Universal, None) => true,
+                    (BypassMode::Selective, None) => false,
+                };
+                if should_drop {
+                    state
+                        .metrics
+                        .quic_dropped_count
+                        .fetch_add(1, Ordering::Relaxed);
+                    debug!(
+                        "Dropped QUIC Initial for {:?} ({:?})",
+                        parsed.dst_ip, known_domain
+                    );
+                    continue;
                 }
             }
             let _ = handle.send(raw, &addr);
             continue;
         }
 
-        // 3. Outbound TCP 443 / 80: inspect ClientHello SNI or HTTP Host.
+        // 3. Outbound TCP HTTP/HTTPS payloads (including 2-segment Post-Quantum TLS ClientHello!).
         if parsed.protocol == IPPROTO_TCP && parsed.payload_len > 0 {
             let payload = parsed.payload(raw);
-            let target: Option<(String, usize)> = if parsed.dst_port == 443 {
-                parse_tls_client_hello(payload).map(|info| {
-                    let split = info.sni_offset + (info.sni_len / 2).max(1);
-                    (info.sni, split)
-                })
-            } else if parsed.dst_port == 80 {
-                parse_http_host(payload).map(|info| {
-                    let split = info.host_offset + (info.host_len / 2).max(1);
-                    (info.host, split)
-                })
-            } else {
-                None
+            let flow_key = FlowKey {
+                client_ip: parsed.src_ip,
+                client_port: parsed.src_port,
+                server_ip: parsed.dst_ip,
+                server_port: parsed.dst_port,
             };
 
-            if let Some((domain, split_pos)) = target {
-                state.record_ip_domain(parsed.dst_ip, domain.clone());
+            // 3A. Check if this packet is Packet 2 of a Post-Quantum TLS ClientHello!
+            let is_pq_continuation = state
+                .pending_pq_hellos
+                .get(&flow_key)
+                .map(|p| {
+                    p.started_at.elapsed() < PQ_PENDING_TTL
+                        && (p.expected_seq == parsed.tcp_seq
+                            || parsed.tcp_seq.wrapping_sub(p.expected_seq) < 4096)
+                })
+                .unwrap_or(false);
 
-                let (auto_hostlist, fake_ttl) = {
-                    let cfg = state.config.read();
-                    (cfg.auto_hostlist, cfg.fake_ttl)
-                };
-
-                let flow_key = FlowKey {
-                    client_ip: parsed.src_ip,
-                    client_port: parsed.src_port,
-                    server_ip: parsed.dst_ip,
-                    server_port: parsed.dst_port,
-                };
-
-                let mut decision = state.domains.decide(&domain);
-
-                // Check for silent blackhole retransmission on this flow.
-                if auto_hostlist && decision != DomainDecision::Whitelist {
-                    let used_strat = match decision {
-                        DomainDecision::Bypass(s) => Some(s),
-                        _ => None,
-                    };
-                    if let Some(det) = state.tracker.on_outbound_hello(
+            if is_pq_continuation {
+                state.pending_pq_hellos.remove(&flow_key);
+                if let Some(info) = find_sni_in_continuation(payload) {
+                    let split = info.sni_offset + (info.sni_len / 2).max(1);
+                    handle_classified_outbound(
+                        &handle,
+                        &state,
+                        raw,
+                        &parsed,
+                        &addr,
                         flow_key,
-                        &domain,
-                        parsed.tcp_seq,
-                        used_strat,
-                    ) {
-                        if let Some((key, new_strat, was_new)) =
-                            state.domains.learn_or_escalate(&det.domain, det.reason)
-                        {
-                            if was_new {
-                                state
-                                    .metrics
-                                    .auto_learned_count
-                                    .fetch_add(1, Ordering::Relaxed);
-                            }
-                            info!(
-                                "Auto-Hostlist {}: {} -> {:?} ({})",
-                                if was_new { "learned" } else { "escalated" },
-                                key,
-                                new_strat,
-                                det.reason
-                            );
-                            state.push_event(
-                                if was_new { "auto_learn" } else { "escalate" },
-                                &key,
-                                format!("{} → {}", det.reason, new_strat.label()),
-                            );
-                            decision = DomainDecision::Bypass(new_strat);
-                        }
-                    }
+                        info.sni,
+                        split,
+                    );
+                    continue;
+                } else if let Some(domain) = state.lookup_ip_domain(parsed.dst_ip) {
+                    // Fallback: split middle of Packet 2 when SNI is known via DoH mapping.
+                    let split = (payload.len() / 2).max(2);
+                    handle_classified_outbound(
+                        &handle,
+                        &state,
+                        raw,
+                        &parsed,
+                        &addr,
+                        flow_key,
+                        domain,
+                        split,
+                    );
+                    continue;
                 }
+            }
 
-                match decision {
-                    DomainDecision::Bypass(strategy) => {
-                        state.domains.record_hit(&domain);
-                        state.metrics.bypassed_count.fetch_add(1, Ordering::Relaxed);
-                        state.push_event("bypass", &domain, strategy.label());
-
-                        let segs = apply_desync(raw, &parsed, split_pos, strategy, fake_ttl);
-                        for seg in segs {
-                            let mut seg_addr = addr;
-                            seg_addr.set_ip_checksum(true);
-                            // If preserve_tcp_checksum is true, keep TCPChecksum=1 so NIC does not repair it.
-                            seg_addr.set_tcp_checksum(true);
-                            let _ = handle.send(&seg.data, &seg_addr);
-                        }
+            // 3B. Inspect fresh TLS ClientHello (Port 443 / alt-HTTPS) or HTTP Host (Port 80).
+            if parsed.dst_port == 80 {
+                if let Some(info) = parse_http_host(payload) {
+                    let split = info.host_offset + (info.host_len / 2).max(1);
+                    handle_classified_outbound(
+                        &handle,
+                        &state,
+                        raw,
+                        &parsed,
+                        &addr,
+                        flow_key,
+                        info.host,
+                        split,
+                    );
+                    continue;
+                }
+            } else if let Some(tls_res) = inspect_tls_client_hello(payload) {
+                match tls_res {
+                    TlsClientHelloParse::Complete(info) => {
+                        let split = info.sni_offset + (info.sni_len / 2).max(1);
+                        handle_classified_outbound(
+                            &handle,
+                            &state,
+                            raw,
+                            &parsed,
+                            &addr,
+                            flow_key,
+                            info.sni,
+                            split,
+                        );
                         continue;
                     }
-                    DomainDecision::Whitelist | DomainDecision::Passthrough => {
-                        state
-                            .metrics
-                            .passthrough_count
-                            .fetch_add(1, Ordering::Relaxed);
-                        state.push_event(
-                            if decision == DomainDecision::Whitelist {
-                                "whitelist"
-                            } else {
-                                "passthrough"
+                    TlsClientHelloParse::Truncated { .. } => {
+                        // Post-Quantum ClientHello Packet 1 (SNI is in Packet 2!).
+                        if state.pending_pq_hellos.len() > 1024 {
+                            state
+                                .pending_pq_hellos
+                                .retain(|_, v| v.started_at.elapsed() < PQ_PENDING_TTL);
+                        }
+                        state.pending_pq_hellos.insert(
+                            flow_key,
+                            PendingPqHello {
+                                expected_seq: parsed.tcp_seq.wrapping_add(parsed.payload_len as u32),
+                                started_at: Instant::now(),
                             },
-                            &domain,
-                            "Passed through untouched",
                         );
-                        let _ = handle.send(raw, &addr);
-                        continue;
+
+                        // Also split Packet 1 cleanly at byte 2 (TLS record header) if we should bypass!
+                        let known_dom = state.lookup_ip_domain(parsed.dst_ip);
+                        let (mode, default_strat, fake_ttl, auto_ttl) = {
+                            let cfg = state.config.read();
+                            (
+                                cfg.bypass_mode,
+                                cfg.default_strategy,
+                                cfg.fake_ttl,
+                                cfg.auto_ttl,
+                            )
+                        };
+                        let p1_strategy = match known_dom.as_deref() {
+                            Some(d) => match state.domains.decide(d) {
+                                DomainDecision::Bypass(s) => Some(s),
+                                _ => None,
+                            },
+                            None if mode == BypassMode::Universal => Some(default_strat),
+                            None => None,
+                        };
+                        if let Some(strat) = p1_strategy {
+                            let hops = state.lookup_ip_hops(parsed.dst_ip);
+                            let segs = apply_desync(raw, &parsed, 2, strat, fake_ttl, hops, auto_ttl);
+                            for seg in segs {
+                                let mut seg_addr = addr;
+                                seg_addr.set_ip_checksum(true);
+                                seg_addr.set_tcp_checksum(true);
+                                let _ = handle.send(&seg.data, &seg_addr);
+                            }
+                            continue;
+                        }
                     }
                 }
             }
         }
 
-        // Everything else: 100% untouched passthrough.
         let _ = handle.send(raw, &addr);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_classified_outbound(
+    handle: &Arc<WinDivertHandle>,
+    state: &Arc<SharedState>,
+    raw: &[u8],
+    parsed: &ParsedPacket,
+    addr: &crate::windivert::ffi::WinDivertAddress,
+    flow_key: FlowKey,
+    domain: String,
+    split_pos: usize,
+) {
+    state.record_ip_domain(parsed.dst_ip, domain.clone());
+
+    let (auto_hostlist, fake_ttl, auto_ttl) = {
+        let cfg = state.config.read();
+        (cfg.auto_hostlist, cfg.fake_ttl, cfg.auto_ttl)
+    };
+
+    let mut decision = state.domains.decide(&domain);
+
+    if auto_hostlist && decision != DomainDecision::Whitelist {
+        let used_strat = match decision {
+            DomainDecision::Bypass(s) => Some(s),
+            _ => None,
+        };
+        if let Some(det) = state
+            .tracker
+            .on_outbound_hello(flow_key, &domain, parsed.tcp_seq, used_strat)
+        {
+            if let Some((key, new_strat, was_new)) =
+                state.domains.learn_or_escalate(&det.domain, det.reason)
+            {
+                if was_new {
+                    state
+                        .metrics
+                        .auto_learned_count
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                info!(
+                    "Auto-Hostlist {}: {} -> {:?} ({})",
+                    if was_new { "learned" } else { "escalated" },
+                    key,
+                    new_strat,
+                    det.reason
+                );
+                state.push_event(
+                    if was_new { "auto_learn" } else { "escalate" },
+                    &key,
+                    format!("{} -> {}", det.reason, new_strat.label()),
+                );
+                decision = DomainDecision::Bypass(new_strat);
+            }
+        }
+    }
+
+    match decision {
+        DomainDecision::Bypass(strategy) => {
+            state.domains.record_hit(&domain);
+            state.metrics.bypassed_count.fetch_add(1, Ordering::Relaxed);
+            state.push_event("bypass", &domain, strategy.label());
+
+            let hops = state.lookup_ip_hops(parsed.dst_ip);
+            let segs = apply_desync(raw, parsed, split_pos, strategy, fake_ttl, hops, auto_ttl);
+            for seg in segs {
+                let mut seg_addr = *addr;
+                seg_addr.set_ip_checksum(true);
+                seg_addr.set_tcp_checksum(true);
+                let _ = handle.send(&seg.data, &seg_addr);
+            }
+        }
+        DomainDecision::Whitelist | DomainDecision::Passthrough => {
+            state
+                .metrics
+                .passthrough_count
+                .fetch_add(1, Ordering::Relaxed);
+            state.push_event(
+                if decision == DomainDecision::Whitelist {
+                    "whitelist"
+                } else {
+                    "passthrough"
+                },
+                &domain,
+                "Passed through untouched",
+            );
+            let _ = handle.send(raw, addr);
+        }
     }
 }
 
@@ -452,7 +607,7 @@ fn inbound_sniff_loop(handle: Arc<WinDivertHandle>, state: Arc<SharedState>) {
             }
         };
 
-        if !state.enabled.load(Ordering::Relaxed) || !state.config.read().auto_hostlist {
+        if !state.enabled.load(Ordering::Relaxed) {
             continue;
         }
 
@@ -464,7 +619,15 @@ fn inbound_sniff_loop(handle: Arc<WinDivertHandle>, state: Arc<SharedState>) {
             continue;
         }
 
-        // Reverse key matches the outbound connection's FlowKey.
+        // Record hop distance from inbound server packets (especially SYN-ACK before ClientHello!).
+        if (parsed.tcp_flags & TCP_RST) == 0 && parsed.ttl > 0 {
+            state.record_ip_hops(parsed.src_ip, parsed.ttl);
+        }
+
+        if !state.config.read().auto_hostlist {
+            continue;
+        }
+
         let rev_key = FlowKey {
             client_ip: parsed.dst_ip,
             client_port: parsed.dst_port,
@@ -500,7 +663,7 @@ fn inbound_sniff_loop(handle: Arc<WinDivertHandle>, state: Arc<SharedState>) {
                 state.push_event(
                     if was_new { "auto_learn" } else { "escalate" },
                     &key,
-                    format!("{} → {}", det.reason, new_strat.label()),
+                    format!("{} -> {}", det.reason, new_strat.label()),
                 );
             }
         }

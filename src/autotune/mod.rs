@@ -49,6 +49,9 @@ pub async fn run_auto_tune(state: Arc<SharedState>, test_domain: Option<String>)
         .trim()
         .to_ascii_lowercase();
 
+    // Flush stale OS DNS cache before probing so poisoned ISP records don't skew tests.
+    crate::system::flush_windows_dns_cache();
+
     // 1. Find fastest working DoH provider on this ISP.
     let mut doh_probes = Vec::new();
     let mut best_doh: Option<(String, u64)> = None;
@@ -103,14 +106,18 @@ pub async fn run_auto_tune(state: Arc<SharedState>, test_domain: Option<String>)
     let mut selected_ttl: Option<u8> = None;
 
     for strat in DesyncStrategy::ESCALATION_ORDER {
-        let ttl_candidates: &[u8] = if strat == DesyncStrategy::FakeTtlSplit {
+        let uses_ttl = matches!(
+            strat,
+            DesyncStrategy::FakeTtlDisorder | DesyncStrategy::FakeTtlSplit
+        );
+        let ttl_candidates: &[u8] = if uses_ttl {
             &[4, 5, 3, 6]
         } else {
             &[original_ttl]
         };
 
         for &ttl in ttl_candidates {
-            if strat == DesyncStrategy::FakeTtlSplit {
+            if uses_ttl {
                 state.config.write().fake_ttl = ttl;
             }
             state.domains.set_domain_strategy(&target_domain, strat);
@@ -128,18 +135,18 @@ pub async fn run_auto_tune(state: Arc<SharedState>, test_domain: Option<String>)
                     let ms = t0.elapsed().as_millis() as u64;
                     probes.push(StrategyProbeResult {
                         strategy: strat,
-                        label: if strat == DesyncStrategy::FakeTtlSplit {
+                        label: if uses_ttl {
                             format!("{} (TTL={})", strat.label(), ttl)
                         } else {
                             strat.label().to_string()
                         },
-                        ttl_used: (strat == DesyncStrategy::FakeTtlSplit).then_some(ttl),
+                        ttl_used: uses_ttl.then_some(ttl),
                         success: true,
                         latency_ms: Some(ms),
                         detail: format!("HTTP {} ({} ms)", resp.status().as_u16(), ms),
                     });
                     selected = Some(strat);
-                    if strat == DesyncStrategy::FakeTtlSplit {
+                    if uses_ttl {
                         selected_ttl = Some(ttl);
                     }
                     break;
@@ -147,12 +154,12 @@ pub async fn run_auto_tune(state: Arc<SharedState>, test_domain: Option<String>)
                 Err(e) => {
                     probes.push(StrategyProbeResult {
                         strategy: strat,
-                        label: if strat == DesyncStrategy::FakeTtlSplit {
+                        label: if uses_ttl {
                             format!("{} (TTL={})", strat.label(), ttl)
                         } else {
                             strat.label().to_string()
                         },
-                        ttl_used: (strat == DesyncStrategy::FakeTtlSplit).then_some(ttl),
+                        ttl_used: uses_ttl.then_some(ttl),
                         success: false,
                         latency_ms: None,
                         detail: if e.is_timeout() {

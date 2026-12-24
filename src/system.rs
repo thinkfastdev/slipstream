@@ -203,6 +203,15 @@ pub fn open_url_in_browser(url: &str) {
     }
 }
 
+/// Flush Windows DNS Client resolver cache silently so stale ISP-poisoned records
+/// (from before Slipstream started) are immediately cleared.
+pub fn flush_windows_dns_cache() {
+    let _ = Command::new("ipconfig.exe")
+        .arg("/flushdns")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+}
+
 /// Check if the `Slipstream` Task Scheduler autostart task is currently registered.
 pub fn is_autostart_enabled() -> bool {
     Command::new("schtasks.exe")

@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 
-$Version = '1.0.0'
+$Version = '1.1.0'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $ShareRoot = Join-Path $RepoRoot 'share'
 $PkgName = "Slipstream-v$Version-win64"
