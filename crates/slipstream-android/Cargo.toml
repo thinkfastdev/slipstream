@@ -1,0 +1,27 @@
+[package]
+name = "slipstream-android"
+version = "1.2.2"
+edition = "2021"
+description = "Android local SOCKS5 DPI desync + Sticky Failover DoH + Selective QUIC Drop engine (paired with hev-socks5-tunnel)"
+
+[lib]
+name = "slipstream_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+slipstream-core = { path = "../slipstream-core" }
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+dashmap = "6"
+jni = "0.21"
+libc = "0.2"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+socket2 = { version = "0.5", features = ["all"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tracing = { version = "0.1", features = ["log"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"
+log = "0.4"

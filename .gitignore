@@ -10,3 +10,9 @@ rules.json
 config.local.toml
 WinDivert.dll
 WinDivert64.sys
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+*.apk

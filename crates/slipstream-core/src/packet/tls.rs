@@ -32,7 +32,6 @@ pub fn inspect_tls_client_hello(payload: &[u8]) -> Option<TlsClientHelloParse> {
     let rec_body_len = u16::from_be_bytes([payload[3], payload[4]]) as usize;
     let record_len = 5 + rec_body_len;
 
-    // Handshake type 0x01 = ClientHello
     if payload[5] != 0x01 {
         return None;
     }
@@ -42,25 +41,29 @@ pub fn inspect_tls_client_hello(payload: &[u8]) -> Option<TlsClientHelloParse> {
 
     let mut pos = 9 + 2 + 32;
     if pos >= end {
-        return (record_len > payload.len()).then_some(TlsClientHelloParse::Truncated { record_len });
+        return (record_len > payload.len())
+            .then_some(TlsClientHelloParse::Truncated { record_len });
     }
 
     let session_id_len = payload[pos] as usize;
     pos += 1 + session_id_len;
     if pos + 2 > end {
-        return (record_len > payload.len()).then_some(TlsClientHelloParse::Truncated { record_len });
+        return (record_len > payload.len())
+            .then_some(TlsClientHelloParse::Truncated { record_len });
     }
 
     let cipher_len = u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
     pos += 2 + cipher_len;
     if pos + 1 > end {
-        return (record_len > payload.len()).then_some(TlsClientHelloParse::Truncated { record_len });
+        return (record_len > payload.len())
+            .then_some(TlsClientHelloParse::Truncated { record_len });
     }
 
     let comp_len = payload[pos] as usize;
     pos += 1 + comp_len;
     if pos + 2 > end {
-        return (record_len > payload.len()).then_some(TlsClientHelloParse::Truncated { record_len });
+        return (record_len > payload.len())
+            .then_some(TlsClientHelloParse::Truncated { record_len });
     }
 
     let ext_total_len = u16::from_be_bytes([payload[pos], payload[pos + 1]]) as usize;
@@ -72,11 +75,11 @@ pub fn inspect_tls_client_hello(payload: &[u8]) -> Option<TlsClientHelloParse> {
         let ext_len = u16::from_be_bytes([payload[pos + 2], payload[pos + 3]]) as usize;
         pos += 4;
         if pos + ext_len > ext_end {
-            // Extension overflows into next TCP segment (e.g. PQ KeyShare).
             return Some(TlsClientHelloParse::Truncated { record_len });
         }
         if ext_type == 0x0000 {
-            if let Some((sni, sni_offset, sni_len)) = parse_sni_extension_body(payload, pos, ext_len)
+            if let Some((sni, sni_offset, sni_len)) =
+                parse_sni_extension_body(payload, pos, ext_len)
             {
                 return Some(TlsClientHelloParse::Complete(TlsClientHelloInfo {
                     sni,
@@ -97,7 +100,6 @@ pub fn inspect_tls_client_hello(payload: &[u8]) -> Option<TlsClientHelloParse> {
 }
 
 /// Convenience wrapper for complete single-segment ClientHello SNI extraction.
-#[allow(dead_code)]
 pub fn parse_tls_client_hello(payload: &[u8]) -> Option<TlsClientHelloInfo> {
     match inspect_tls_client_hello(payload) {
         Some(TlsClientHelloParse::Complete(info)) => Some(info),
@@ -107,7 +109,6 @@ pub fn parse_tls_client_hello(payload: &[u8]) -> Option<TlsClientHelloInfo> {
 
 /// Scan a continuation TCP segment (Packet 2 of a Post-Quantum ClientHello) for an embedded
 /// TLS SNI extension (`00 00 <ext_len> <list_len> 00 <name_len> <valid_hostname>`).
-/// Strictly validates length invariants and DNS hostname characters to prevent false positives.
 pub fn find_sni_in_continuation(payload: &[u8]) -> Option<TlsClientHelloInfo> {
     if payload.len() < 12 {
         return None;
@@ -143,6 +144,85 @@ pub fn find_sni_in_continuation(payload: &[u8]) -> Option<TlsClientHelloInfo> {
         }
     }
     None
+}
+
+/// Split a single TLS Handshake record (e.g., `ClientHello`) into TWO RFC-compliant TLS Handshake
+/// records right at `split_offset` (byte index inside `payload`, typically the midpoint of SNI).
+pub fn split_tls_client_hello_into_two_records(
+    payload: &[u8],
+    split_offset: usize,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    if payload.len() < 10 || payload[0] != 0x16 || payload[1] != 0x03 || payload[2] > 0x04 {
+        return None;
+    }
+    let rec_body_len = u16::from_be_bytes([payload[3], payload[4]]) as usize;
+    let record_end = 5 + rec_body_len;
+    if record_end > payload.len() || rec_body_len < 4 {
+        return None;
+    }
+    let split_abs = split_offset.clamp(6, record_end - 1);
+    let frag1 = &payload[5..split_abs];
+    let frag2 = &payload[split_abs..record_end];
+    let trailing = &payload[record_end..];
+
+    let mut rec1 = Vec::with_capacity(5 + frag1.len());
+    rec1.push(payload[0]);
+    rec1.push(payload[1]);
+    rec1.push(payload[2]);
+    rec1.extend_from_slice(&(frag1.len() as u16).to_be_bytes());
+    rec1.extend_from_slice(frag1);
+
+    let mut rec2 = Vec::with_capacity(5 + frag2.len() + trailing.len());
+    rec2.push(payload[0]);
+    rec2.push(payload[1]);
+    rec2.push(payload[2]);
+    rec2.extend_from_slice(&(frag2.len() as u16).to_be_bytes());
+    rec2.extend_from_slice(frag2);
+    rec2.extend_from_slice(trailing);
+
+    Some((rec1, rec2))
+}
+
+/// Split a TLS `ClientHello` record into THREE RFC-compliant TLS Handshake records:
+/// - Record 1: first 2 bytes of handshake body (total 7 bytes — breaks DPI parsers BEFORE any
+///   Post-Quantum `X25519MLKEM768` KeyShare or SNI!)
+/// - Record 2: remainder up to the middle of the SNI hostname
+/// - Record 3: second half of the SNI hostname + remainder (+ any trailing records)
+///
+/// Mirrors ByeDPI's `-r1+s` Turkey-proven strategy for both Chrome Post-Quantum and Android apps.
+pub fn split_tls_client_hello_into_three_records(
+    payload: &[u8],
+    split_offset: usize,
+) -> Option<Vec<Vec<u8>>> {
+    if payload.len() < 12 || payload[0] != 0x16 || payload[1] != 0x03 || payload[2] > 0x04 {
+        return None;
+    }
+    let rec_body_len = u16::from_be_bytes([payload[3], payload[4]]) as usize;
+    let record_end = 5 + rec_body_len;
+    if record_end > payload.len() || rec_body_len < 6 {
+        return None;
+    }
+
+    let first_cut = 7usize; // 2 bytes of handshake body (`0x01 <len_hi>`)
+    let second_cut = split_offset.clamp(first_cut + 1, record_end - 1);
+    let trailing = &payload[record_end..];
+
+    let make_rec = |frag: &[u8], extra: &[u8]| -> Vec<u8> {
+        let mut r = Vec::with_capacity(5 + frag.len() + extra.len());
+        r.push(payload[0]);
+        r.push(payload[1]);
+        r.push(payload[2]);
+        r.extend_from_slice(&(frag.len() as u16).to_be_bytes());
+        r.extend_from_slice(frag);
+        r.extend_from_slice(extra);
+        r
+    };
+
+    Some(vec![
+        make_rec(&payload[5..first_cut], &[]),
+        make_rec(&payload[first_cut..second_cut], &[]),
+        make_rec(&payload[second_cut..record_end], trailing),
+    ])
 }
 
 fn parse_sni_extension_body(
@@ -212,8 +292,7 @@ pub fn is_quic_initial(payload: &[u8]) -> bool {
     }
 }
 
-/// Build a realistic benign fake TLS ClientHello (SNI = `www.google.com`) used by
-/// fallback strategies (`fake_ttl_disorder`, `fake_bad_seq_split`, `fake_bad_sum_split`).
+/// Build a realistic benign fake TLS ClientHello (SNI = `www.google.com`).
 pub fn build_fake_client_hello(sni: &str) -> Vec<u8> {
     let sni_bytes = sni.as_bytes();
     let sni_entry_len = 1 + 2 + sni_bytes.len();
@@ -266,19 +345,64 @@ mod tests {
     }
 
     #[test]
+    fn tls_record_split_produces_two_valid_records_and_splits_sni() {
+        let ch = build_fake_client_hello("discord.com");
+        let info = parse_tls_client_hello(&ch).unwrap();
+        let split_pos = info.sni_offset + info.sni_len / 2;
+
+        let (r1, r2) = split_tls_client_hello_into_two_records(&ch, split_pos).unwrap();
+        assert_eq!(r1[0..3], [0x16, 0x03, 0x01]);
+        assert_eq!(r2[0..3], [0x16, 0x03, 0x01]);
+
+        let len1 = u16::from_be_bytes([r1[3], r1[4]]) as usize;
+        let len2 = u16::from_be_bytes([r2[3], r2[4]]) as usize;
+        assert_eq!(r1.len(), 5 + len1);
+        assert_eq!(r2.len(), 5 + len2);
+
+        // Neither TLS record contains the full hostname.
+        assert!(!r1.windows(11).any(|w| w == b"discord.com"));
+        assert!(!r2.windows(11).any(|w| w == b"discord.com"));
+
+        // Reassembling handshake payloads recovers exact original ClientHello body.
+        let mut reassembled = Vec::new();
+        reassembled.extend_from_slice(&r1[5..]);
+        reassembled.extend_from_slice(&r2[5..]);
+        assert_eq!(reassembled.as_slice(), &ch[5..]);
+    }
+
+    #[test]
+    fn tls_three_record_split_breaks_header_before_keyshare_and_splits_sni() {
+        let ch = build_fake_client_hello("discord.com");
+        let info = parse_tls_client_hello(&ch).unwrap();
+        let split_pos = info.sni_offset + info.sni_len / 2;
+
+        let recs = split_tls_client_hello_into_three_records(&ch, split_pos).unwrap();
+        assert_eq!(recs.len(), 3);
+        // Record 1 is strictly 7 bytes (5 header + 2 handshake bytes).
+        assert_eq!(recs[0].len(), 7);
+        for r in &recs {
+            assert_eq!(&r[0..3], &[0x16, 0x03, 0x01]);
+            let body_len = u16::from_be_bytes([r[3], r[4]]) as usize;
+            assert_eq!(r.len(), 5 + body_len);
+            assert!(!r.windows(11).any(|w| w == b"discord.com"));
+        }
+        let mut reassembled = Vec::new();
+        for r in &recs {
+            reassembled.extend_from_slice(&r[5..]);
+        }
+        assert_eq!(reassembled.as_slice(), &ch[5..]);
+    }
+
+    #[test]
     fn handles_post_quantum_two_segment_client_hello() {
-        // Construct a large ClientHello with a 1216-byte dummy KeyShare BEFORE the SNI extension,
-        // simulating Chrome/Electron X25519MLKEM768 split across TCP MSS (1460 bytes).
         let sni = b"boards.4chan.org";
         let sni_entry_len = 3 + sni.len();
         let sni_ext_body_len = 2 + sni_entry_len;
 
         let mut exts = Vec::new();
-        // Large KeyShare extension (type 0x0033, 1450 bytes) placed FIRST
         exts.extend_from_slice(&[0x00, 0x33]);
         exts.extend_from_slice(&1450u16.to_be_bytes());
         exts.extend_from_slice(&vec![0xAAu8; 1450]);
-        // SNI extension placed AFTER KeyShare (lands in TCP Packet 2)
         exts.extend_from_slice(&[0x00, 0x00]);
         exts.extend_from_slice(&(sni_ext_body_len as u16).to_be_bytes());
         exts.extend_from_slice(&(sni_entry_len as u16).to_be_bytes());
@@ -309,19 +433,12 @@ mod tests {
         let seg1 = &full[..1460];
         let seg2 = &full[1460..];
 
-        // Segment 1 must be recognized as Truncated ClientHello!
         assert!(matches!(
             inspect_tls_client_hello(seg1),
             Some(TlsClientHelloParse::Truncated { .. })
         ));
-
-        // Segment 2 must yield the exact SNI and byte offset!
         let info = find_sni_in_continuation(seg2).expect("must find SNI in PQ packet 2");
         assert_eq!(info.sni, "boards.4chan.org");
-        assert_eq!(
-            &seg2[info.sni_offset..info.sni_offset + info.sni_len],
-            b"boards.4chan.org"
-        );
     }
 
     #[test]

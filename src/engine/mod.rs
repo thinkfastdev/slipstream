@@ -5,16 +5,17 @@ pub mod tracker;
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use dashmap::DashMap;
 use parking_lot::{Mutex, RwLock};
-use serde::Serialize;
 use tracing::{debug, info, warn};
+
+pub use slipstream_core::state::{EngineMetrics, LiveEvent, MetricsSnapshot};
 
 use crate::config::{AppConfig, BypassMode};
 use crate::dns::DnsResolver;
@@ -33,37 +34,6 @@ use self::tracker::{FlowKey, FlowTracker};
 const MAX_RECENT_EVENTS: usize = 150;
 const IP_DOMAIN_TTL: Duration = Duration::from_secs(600);
 const PQ_PENDING_TTL: Duration = Duration::from_secs(5);
-
-#[derive(Debug, Clone, Serialize)]
-pub struct LiveEvent {
-    pub timestamp: DateTime<Utc>,
-    pub kind: String,
-    pub domain: String,
-    pub detail: String,
-}
-
-#[derive(Debug, Default)]
-pub struct EngineMetrics {
-    pub passthrough_count: AtomicU64,
-    pub bypassed_count: AtomicU64,
-    pub quic_dropped_count: AtomicU64,
-    pub auto_learned_count: AtomicU64,
-    pub dns_doh_count: AtomicU64,
-    pub dns_cache_hits: AtomicU64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct MetricsSnapshot {
-    pub enabled: bool,
-    pub passthrough_count: u64,
-    pub bypassed_count: u64,
-    pub quic_dropped_count: u64,
-    pub auto_learned_count: u64,
-    pub learned_domains_total: usize,
-    pub dns_doh_count: u64,
-    pub dns_cache_hits: u64,
-    pub active_flows: usize,
-}
 
 #[derive(Debug, Clone, Copy)]
 struct PendingPqHello {
@@ -175,17 +145,11 @@ impl SharedState {
     }
 
     pub fn metrics_snapshot(&self) -> MetricsSnapshot {
-        MetricsSnapshot {
-            enabled: self.enabled.load(Ordering::Relaxed),
-            passthrough_count: self.metrics.passthrough_count.load(Ordering::Relaxed),
-            bypassed_count: self.metrics.bypassed_count.load(Ordering::Relaxed),
-            quic_dropped_count: self.metrics.quic_dropped_count.load(Ordering::Relaxed),
-            auto_learned_count: self.metrics.auto_learned_count.load(Ordering::Relaxed),
-            learned_domains_total: self.domains.learned_count(),
-            dns_doh_count: self.metrics.dns_doh_count.load(Ordering::Relaxed),
-            dns_cache_hits: self.metrics.dns_cache_hits.load(Ordering::Relaxed),
-            active_flows: self.tracker.active_count(),
-        }
+        self.metrics.snapshot(
+            self.enabled.load(Ordering::Relaxed),
+            self.domains.learned_count(),
+            self.tracker.active_count(),
+        )
     }
 
     pub fn save_config(&self) {

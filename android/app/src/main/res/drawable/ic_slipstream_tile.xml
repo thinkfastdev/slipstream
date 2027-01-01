@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:tint="#FFFFFF"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Slipstream flat geometric split-stream mark -->
+    <path android:fillColor="#FFFFFF" android:pathData="M3,6 L13,6 L10,11 L3,11 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M15,6 L21,6 L21,11 L12,11 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M3,13 L10,13 L7,18 L3,18 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M12,13 L21,13 L21,18 L9,18 Z" />
+</vector>

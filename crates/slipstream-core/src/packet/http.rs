@@ -33,21 +33,22 @@ pub fn parse_http_host(payload: &[u8]) -> Option<HttpHostInfo> {
         };
         let line = &payload[pos..line_end];
         if line.is_empty() {
-            break; // End of headers
+            break;
         }
         if line.len() > 5 && line[..5].eq_ignore_ascii_case(b"host:") {
             let mut val_start = pos + 5;
-            while val_start < line_end && (payload[val_start] == b' ' || payload[val_start] == b'\t')
+            while val_start < line_end
+                && (payload[val_start] == b' ' || payload[val_start] == b'\t')
             {
                 val_start += 1;
             }
             let mut val_end = line_end;
-            while val_end > val_start && (payload[val_end - 1] == b' ' || payload[val_end - 1] == b'\t')
+            while val_end > val_start
+                && (payload[val_end - 1] == b' ' || payload[val_end - 1] == b'\t')
             {
                 val_end -= 1;
             }
             let raw_host = std::str::from_utf8(&payload[val_start..val_end]).ok()?;
-            // Strip optional `:port` (handle IPv6 brackets safely)
             let host_only = if raw_host.starts_with('[') {
                 raw_host
             } else {
@@ -67,8 +68,7 @@ pub fn parse_http_host(payload: &[u8]) -> Option<HttpHostInfo> {
     None
 }
 
-/// Detect whether an inbound HTTP response looks like a Turkish ISP DPI block/redirect page
-/// (e.g., HTTP 302 redirect to a Telekom/BTK warning URL or HTTP 403 block page).
+/// Detect whether an inbound HTTP response looks like a Turkish ISP DPI block/redirect page.
 pub fn is_dpi_http_block_response(payload: &[u8]) -> bool {
     if !payload.starts_with(b"HTTP/1.") {
         return false;
@@ -82,7 +82,6 @@ pub fn is_dpi_http_block_response(payload: &[u8]) -> bool {
     };
     let lower = headers.to_ascii_lowercase();
     if lower.starts_with("http/1.1 302") || lower.starts_with("http/1.0 302") {
-        // Common TT/ISP block redirection markers
         return lower.contains("195.175.")
             || lower.contains("telekom")
             || lower.contains("btk.gov.tr")
@@ -102,7 +101,10 @@ mod tests {
         let req = b"GET / HTTP/1.1\r\nHost: Example.COM:80\r\nUser-Agent: test\r\n\r\n";
         let info = parse_http_host(req).expect("host found");
         assert_eq!(info.host, "example.com");
-        assert_eq!(&req[info.host_offset..info.host_offset + info.host_len], b"Example.COM");
+        assert_eq!(
+            &req[info.host_offset..info.host_offset + info.host_len],
+            b"Example.COM"
+        );
     }
 
     #[test]
